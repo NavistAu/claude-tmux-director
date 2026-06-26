@@ -1,0 +1,177 @@
+# tmux-director (`td`) — Design
+
+**Status:** Design / approved for planning
+**Date:** 2026-06-26
+**Related:** `tmux-bridge` (`tb`) — the per-pane interaction tool this builds on.
+
+## Motivation
+
+We want a controller (orchestrator) agent to run a *fleet* of worker agents in
+tmux, where a human can attach, oversee, and intervene at any time. tmux is the
+substrate because it gives free, native oversight: attach to a session, tab
+through windows, watch split panes live.
+
+`tb` deliberately does **one thing**: it is the link to a *single* pane at a
+time (run/send/read/status/signal). It has no notion of topology and creates or
+destroys nothing — that absence was intentional. Fleet orchestration needs the
+opposite: create/destroy sessions, windows, and panes; address them as a
+hierarchy; tear down a whole group at once.
+
+Rather than bloat `tb`, `td` is a **parallel, dumb lifecycle tool**: it builds
+and tears down the terminal real estate. The *policy* for how/when to spawn
+(guardrails against overeager spawning, reuse-before-create, organisation by
+topic/type) is **not** in the engine — it lives in the `td` skill/prompt, and in
+a future orchestration spec.
+
+## Scope of this spec
+
+In scope:
+- A new `td` binary + skill in a new `~/ws/claude/tmux-director/` repo.
+- A minor namespace extension to `tb` (in the `tmux-bridge` repo).
+
+Explicitly **out** of scope (future orchestration spec):
+- Spawn guardrails / caps / reuse-before-create / "standard patterns".
+- Launching, prompting, fan-out/fan-in of agents (the agent does that via `tb`).
+- `layout` presets (deferred — see Deferred).
+
+## Architecture
+
+Two repos, one shared library, distributed as prebuilt binaries.
+
+- **`tmux-bridge`** (existing): owns `tb`, `tb-vault`, and the `tb-core` crate.
+- **`tmux-director`** (new): owns `td` + its skill. Its Cargo workspace
+  **path-depends** on the sibling `../tmux-bridge/src/cli/crates/tb-core`.
+  - `tb-core` is **not** published to crates.io. The path-dep is build-time
+    only; both repos are siblings under `~/ws/claude/`.
+  - End users never see the source dep: `td` ships as a prebuilt binary via
+    GitHub Releases (the existing `ensure-binary.sh` SessionStart pattern).
+
+### Division of labour
+
+| Concern | Owner |
+|---|---|
+| Create/destroy sessions, windows, panes; group teardown; topology listing | `td` (calls tmux directly) |
+| Per-pane interaction (run/send/read/status/signal) | `tb` (unchanged) |
+| Pane identity (`PaneId`/`%N`), tmux wrappers, mark store | `tb-core` (shared) |
+
+`td` does **not** wrap the `tb` binary as a subprocess. It links `tb-core` and
+calls its functions directly (marking, pane-id resolution, tmux helpers). The
+skill instructs the agent: `td` for topology, `tb` for driving a pane.
+
+## Addressing model
+
+Topology mirrors tmux's native hierarchy and biases toward **few sessions, many
+windows/panes** — easier to oversee in one attached session.
+
+- A **session** is a rare, deliberate, semantically-meaningful container
+  (a project, a milestone, a fleet).
+- A **window** is a sub-grouping (a topic / task-type).
+- A **pane** is an individual worker, created by **splitting** a window.
+
+The **path is the codeword**:
+
+| Node | Path / codeword | Example |
+|---|---|---|
+| session | `<session>` | `proj` |
+| window | `<session>/<window>` | `proj/marketing` |
+| pane | `<session>/<window>/<pane>` | `proj/marketing/seo` |
+
+Paths are globally unique across fleets (`proj/marketing/seo` vs
+`infra/net/seo`), so `tb` can target any pane by its path with no extra
+ceremony: `tb run proj/marketing/seo "..."`.
+
+Pane name (3rd segment): given explicitly if provided; otherwise auto-indexed
+(`proj/marketing/1`, `/2`, …). When a window is created its initial pane is
+auto-marked (e.g. `proj/marketing/main`) so the window is immediately drivable.
+
+## Command surface
+
+```
+td <verb> <kind> <path> [args]
+```
+
+Verbs: `list` | `add` | `rm`. Kinds: `session` | `window` | `pane`.
+
+```
+td add session <name>                       # new detached session (heavyweight, deliberate)
+td add window  <session>/<name>             # new window in an existing session
+td add pane    <session>/<window>[/<name>] [-h|-v] [--cmd "..."]
+                                            #   split a window into a new pane
+td list [<path>]                            # topology tree: session > window > pane,
+                                            #   each with codeword + kind (from tb-core)
+td rm session <session>                     # kill session + unmark all marks under it
+td rm window  <session>/<window>            # kill window + unmark its panes
+td rm pane    <session>/<window>/<pane>     # kill one pane + unmark it
+```
+
+Output is JSON by default (consistent with `tb`), `--plain` for humans.
+
+### Spawn / init semantics
+
+A spawned pane is **always marked** (so `tb` can target it). "Init" beyond
+marking is conditional on what runs in the pane:
+
+- **Bare shell pane** (`td add pane proj/win/x`): mark + source `tb init`
+  (the shell integration enabling invisible exit-code capture). This is the
+  pane you later drive with `tb run`.
+- **Command/agent pane** (`td add pane proj/win/x --cmd "claude …"`): mark +
+  launch the command. **No** shell init — an agent pane is a REPL/TUI driven
+  with `tb send`/`tb read`, where exit-code capture is meaningless.
+
+`--cmd` is the primary fleet path: it makes spawn+launch atomic instead of
+spawn-then-`tb send`.
+
+## Namespace (the `tb` change)
+
+Problem: `td` marks many panes; without separation they flood `tb list`,
+annoying hand-driven `tb` work in the same tmux server.
+
+Fix — namespace the **listing**, not the **resolution**:
+
+- New `@tb_ns` tmux pane option, default `"default"`.
+- `td` marks its panes with `@tb_ns = <session name>` (the path's top segment).
+- `tb list` / `tb clear` / `tb prune` gain `--ns <name>` and `--all-ns`; they
+  show/operate on `default` only unless told otherwise.
+  - `tb list` → your hand-driven panes only.
+  - `tb list --ns proj` → just the `proj` fleet.
+- **Codeword resolution stays namespace-blind**: `tb run proj/marketing/seo`
+  works with no `--ns` flag, because codewords (paths) are globally unique.
+  Namespace affects only enumerate-style commands.
+
+This is the only change to the `tmux-bridge` repo. It lives in the `tb` binary +
+`tb-core` mark store.
+
+## Lifecycle / cull
+
+Group teardown is the headline feature:
+
+- `td rm session proj` kills the tmux session **and** removes every `tb` mark
+  under `proj/…` (so no stale marks linger — analogous to `tb prune` but scoped
+  and proactive).
+- `td rm window proj/marketing` / `td rm pane proj/marketing/seo` do the same at
+  their level.
+- `td list` is the situational-awareness command: the current tree, each node
+  annotated with its codeword and (for panes) `kind` via `tb-core`.
+
+## Out of scope / deferred
+
+- **Orchestration policy** (guardrails, caps, reuse-before-create, organisation
+  patterns) → future spec + skill prompt. The engine stays a sharp dumb tool.
+- **Agent launching / fan-out / fan-in** → the agent does this with `tb`.
+- **`layout` kind** (wrapping tmux `select-layout` presets) → deferred to v2;
+  YAGNI until the basics are in use.
+
+## Testing approach
+
+Mirror `tmux-bridge`: cargo integration tests that spin a real tmux server
+(headless), exercise create → mark → drive (via `tb-core`) → group-cull, and
+assert: paths resolve, `@tb_ns` filtering works in `tb list`, `td rm session`
+leaves zero stale marks. Reuse the existing docker/tmux test harness pattern
+where practical.
+
+## Open questions for review
+
+1. Pane auto-naming scheme when the 3rd segment is omitted — `/1,/2,…` vs a
+   word, and what the window's initial pane is called (`/main` vs `/1`).
+2. Should `td add window` / `td add session` accept an optional `--cmd` for
+   their initial pane too, or is `--cmd` pane-only?
