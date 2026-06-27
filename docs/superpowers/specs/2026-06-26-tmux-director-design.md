@@ -110,7 +110,7 @@ pattern across all three tmux levels:
 | Level | Stable tmux id | Stored label option |
 |---|---|---|
 | session | `$N` | session option `@td` |
-| window | `@N` | window option `@td` |
+| window | `@N` | window option `@td_w` |
 | pane | `%N` | pane option `@tb_name` (+ `@tb_ns`) |
 
 `td` **always addresses by the stored label**, never by the live tmux
@@ -473,3 +473,19 @@ All resolved — spec is implementation-ready:
 3. ~~`tb-core` dep mechanism~~ — **Resolved:** none — `td` is standalone (no
    `tb-core` link); `td`/`tb` cooperate only via the tmux-option convention,
    `tb` expected on PATH. See Architecture.
+
+## As-built deviations (implementation)
+
+Discovered during implementation; the design above is updated to match except where noted:
+
+1. **`td` is standalone** — no `tb-core` dependency (see Architecture). Interop is the `@tb_name`/`@tb_ns` option convention only.
+2. **Window label key is `@td_w`, sessions `@td`.** tmux user-option *inheritance* makes a window with no `@td` resolve its session's `@td` when read via `#{@td}` — so every window appeared to carry its session's label. Windows therefore use a distinct `@td_w` key (panes use `@tb_name`). Write/read keys are consistent in `tmux_topo.rs`/`snapshot.rs`.
+3. **`add pane` clap surface**: `-h` (horizontal) collides with clap's auto `--help` short; the `pane` subcommand disables the auto help short and keeps a long `--help`, freeing `-h` for horizontal (mirrors tmux).
+4. **Integration tests use an isolated live-tmux socket, not Docker.** The `tmux-bridge` Docker image (`tb-test-integration`) has no in-repo build recipe, so `td`'s e2e tests start a private server via a test-only `TD_TMUX_SOCKET` override (opt-in; no effect in production) and tear it down per test. This also caught deviation #2.
+
+### Known follow-ups (not blocking; surfaced by final review)
+- **Bare-shell panes are not `tb init`-sourced** (only `--cmd` priming is implemented). Spec §Spawn says a bare pane should source `tb init` for invisible exit-code capture; currently a user must source it manually before `tb run` works on such a pane.
+- **`--plain` is accepted but unimplemented** (always emits JSON).
+- `set_*_label` failures are swallowed (`.ok()`) — a tmux error between create and label would orphan the object; consider making fatal.
+- Cosmetic: 3 `collapsible_if` clippy warnings (`rm.rs`, `tmux_topo.rs`); stale `// @td parsed` comment on `WindowNode.label`; unused `rename_session`.
+- **A3's `tb` Docker integration test is unrun** (missing `tb-test-integration` image, a pre-existing `tmux-bridge` infra gap). `tb`'s `filter_by_ns` logic is unit-tested; the flag wiring is code-reviewed. Migrating `tb`'s harness to the same socket approach would close this.
