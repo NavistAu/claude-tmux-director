@@ -188,8 +188,8 @@ td list [<path>]                                 # topology tree: session > wind
                                                  #   each with codeword + kind (from tb-core)
 td rm session <session> [--force]                # cull session's label-subtree (see Lifecycle)
 td rm window  <session>/<window> [--force]       # cull window's label-subtree
-td rm pane    <session>/<window>/<pane>          # kill one pane + unmark it
-                                                 #   --force: take foreign-labelled occupants too
+                                                 #   --force (session/window): take foreign-labelled casualties too
+td rm pane    <session>/<window>/<pane>          # kill one pane + unmark it (no --force)
 ```
 
 Output is JSON by default (consistent with `tb`), `--plain` for humans.
@@ -316,11 +316,19 @@ mutated until the whole plan is built**:
    (labelled, foreign-labelled, or unlabelled); for each matched leaf record its
    physical container chain. This snapshot — not a live re-query — is what makes
    `killed`, `unmanaged_*`, and `foreign_*` reliable.
-3. **Compute the cascade closure.** Simulate killing the target set over the
-   snapshot: a window left with zero panes is destroyed by tmux; a session left
-   with zero windows is destroyed too. The closure = target set **+** every
-   container that empties as a consequence.
-4. **Detect foreign casualties** (see invariant below) from the closure.
+3. **Build the casualty set** — everything that actually dies, in three parts:
+   - **(a) the target set** (the label-matched objects);
+   - **(b) physical descendants of every killed container** — killing a target
+     window kills *all* panes physically in it, and a target session kills all
+     its windows' panes, **including unlabelled and foreign-labelled occupants**
+     that were never in the target set;
+   - **(c) cascade closure** — any *other* container left empty as a consequence:
+     a window drained to zero panes is destroyed by tmux, a session drained to
+     zero windows likewise. (This is the case where a target leaf had drifted
+     into an out-of-subtree host container and was its last occupant.)
+   The casualty set = a ∪ b ∪ c.
+4. **Detect foreign casualties** (see invariant below) over the **whole casualty
+   set**, not just the target set.
 5. **Collect stable ids, dedupe** (a drifted pane is reachable both by label and
    by sitting in a matched container — count once).
 6. **Kill leaves-up** by id (`%N` panes, then `@N` windows, then `$N` session);
@@ -341,14 +349,21 @@ A single rule covers both directions of human mixing:
   `join-pane`d as the only pane of foreign window `other/foo` — killing `seo`
   destroys `other/foo`),
 
-are **the same kind of cross-fleet collateral**. If the cascade closure (step 3)
-destroys **any** object labelled outside `<path>`, `td rm` **refuses** with
+are **the same kind of cross-fleet collateral**. If the **casualty set** (step 3)
+contains **any** object labelled outside `<path>`, `td rm` **refuses** with
 `foreign_occupants`, listing every foreign casualty — unless `--force`, which
 takes them and records them in `forced_foreign`.
 
 - **Unlabelled** casualties are *not* protected — scratch with no fleet identity;
   taken and reported in `killed`. Only foreign **labels** trip the guard, whether
   occupant or cascaded container.
+- **Unlabelled out-of-subtree *host* containers are acceptable collateral
+  (decided).** When a target leaf drifted into an *unlabelled* host window/
+  session and was its last occupant, killing the leaf destroys that host. This is
+  allowed without `--force`: the host is only destroyed *because* it was emptied,
+  so nothing but an empty husk is lost — consistent with "unlabelled = fair
+  game." Had the host held anything else, it wouldn't have emptied, so the
+  cascade never reaches it. Only **labelled** host containers are protected.
 
 **Cascade guard — each verb destroys only its named level.** `kill-pane` on a
 window's last pane destroys the window (and a last window destroys the session).
@@ -366,6 +381,15 @@ physical container reports its non-owned occupants split by type:
 `unmanaged_*` (unlabelled) and `foreign_*` (labelled under another path). Nothing
 a teardown could destroy is invisible beforehand, and `td rm`'s JSON `killed`
 lists every id actually killed for after-the-fact audit.
+
+**Scoped `td list <path>` is the rm preflight — same scope as the cull.** It
+shows the label subtree under `<path>` (drifted members included, flagged
+`drifted`) **and** the `unmanaged_*`/`foreign_*` occupants of every physical
+container that subtree currently touches — i.e. exactly the casualty set `td rm
+<path>` would compute (§ Lifecycle), minus nothing. So `td list proj/marketing`
+previews precisely what `td rm window proj/marketing` would take and which
+foreign casualties would trip the guard. `td list` with no path is the whole
+forest under management.
 
 ## Out of scope / deferred
 
