@@ -26,3 +26,47 @@ pub fn tmux(args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
+
+/// Create a detached session; returns its `$id`. `cwd` sets start dir (`-c`).
+pub fn new_session(live_name: &str, cwd: &str) -> Result<String> {
+    let out = tmux(&["new-session", "-d", "-s", live_name, "-c", cwd, "-P", "-F", "#{session_id}"])?;
+    Ok(out.trim().to_string())
+}
+/// Create a window in a session (`$id` or live name target); returns `@id`.
+pub fn new_window(session_target: &str, cwd: &str) -> Result<String> {
+    let out = tmux(&["new-window", "-d", "-t", session_target, "-c", cwd, "-P", "-F", "#{window_id}"])?;
+    Ok(out.trim().to_string())
+}
+/// Split a pane (`%id` target); returns the new pane `%id`. `horiz` → `-h`.
+pub fn split_pane(pane_target: &str, horiz: bool, cwd: &str) -> Result<String> {
+    let dir = if horiz { "-h" } else { "-v" };
+    let out = tmux(&["split-window", dir, "-d", "-t", pane_target, "-c", cwd, "-P", "-F", "#{pane_id}"])?;
+    Ok(out.trim().to_string())
+}
+pub fn kill_pane(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-pane", "-t", id])) }
+pub fn kill_window(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-window", "-t", id])) }
+pub fn kill_session(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-session", "-t", id])) }
+
+fn ignore_gone(r: Result<String>) -> Result<()> {
+    match r { Ok(_) => Ok(()), Err(TmuxError::Failed(_)) => Ok(()), Err(e) => Err(e) }
+}
+
+/// Set the `@td` label option on a window (`-w`) or session (`-t`).
+pub fn set_window_label(id: &str, path: &str) -> Result<()> { tmux(&["set-option", "-w", "-t", id, "@td", path]).map(|_| ()) }
+pub fn set_session_label(id: &str, path: &str) -> Result<()> { tmux(&["set-option", "-t", id, "@td", path]).map(|_| ()) }
+/// Set `@tb_name` + `@tb_ns` on a pane (interop with `tb`).
+pub fn set_pane_label(id: &str, path: &str, ns: &str) -> Result<()> {
+    tmux(&["set-option", "-p", "-t", id, "@tb_name", path])?;
+    tmux(&["set-option", "-p", "-t", id, "@tb_ns", ns])?;
+    Ok(())
+}
+/// First pane id of a window (`@id` target).
+pub fn first_pane_of(window_id: &str) -> Result<String> {
+    let out = tmux(&["list-panes", "-t", window_id, "-F", "#{pane_id}"])?;
+    out.lines().next().map(|s| s.to_string()).ok_or_else(|| TmuxError::Failed("no pane in new window".into()))
+}
+pub fn rename_session(id: &str, new_name: &str) -> Result<()> { tmux(&["rename-session", "-t", id, new_name]).map(|_| ()) }
+pub fn session_name_exists(name: &str) -> bool {
+    tmux(&["has-session", "-t", format!("={}", name).as_str()]).is_ok()
+}
+pub fn cwd() -> String { std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| ".".into()) }
