@@ -39,12 +39,23 @@ Explicitly **out** of scope (future orchestration spec):
 Two repos, one shared library, distributed as prebuilt binaries.
 
 - **`tmux-bridge`** (existing): owns `tb`, `tb-vault`, and the `tb-core` crate.
-- **`tmux-director`** (new): owns `td` + its skill. Its Cargo workspace
-  **path-depends** on the sibling `../tmux-bridge/src/cli/crates/tb-core`.
-  - `tb-core` is **not** published to crates.io. The path-dep is build-time
-    only; both repos are siblings under `~/ws/claude/`.
+- **`tmux-director`** (new): owns `td` + its skill. It depends on the
+  `tb-core` crate from the sibling `tmux-bridge` repo (never crates.io).
   - End users never see the source dep: `td` ships as a prebuilt binary via
     GitHub Releases (the existing `ensure-binary.sh` SessionStart pattern).
+  - **Source-graph determinism (OPEN — needs decision).** A raw relative
+    `path = "../tmux-bridge/..."` dep is fine for local dev but makes a release
+    build depend on whatever happens to be checked out at that sibling path. To
+    keep release builds deterministic **without** publishing to crates.io, pick
+    one:
+    - **(a) pinned git dep** — `tb-core = { git = "…tmux-bridge", rev = "…" }`,
+      with a local `[patch]` to the sibling path for dev. Recommended: explicit
+      pin, dev override stays ergonomic.
+    - **(b) git submodule** of `tmux-bridge` at a pinned commit.
+    - **(c) documented release checkout matrix** — release CI checks out a
+      named `tmux-bridge` ref before building. Simplest, least robust.
+    Either way the `--ns` change to `tb` and the `td` build that consumes it must
+    advance together; the pin is what couples them.
 
 ### Division of labour
 
@@ -84,6 +95,46 @@ Pane name (3rd segment): given explicitly if provided; otherwise auto-indexed
 (`proj/marketing/1`, `/2`, …). When a window is created its initial pane is
 auto-marked (e.g. `proj/marketing/main`) so the window is immediately drivable.
 
+Allowed path characters: each segment matches `[A-Za-z0-9_-]+`. `/` is the only
+separator; whitespace and shell metacharacters are rejected at `td add` time.
+
+### Identity & renames — label on the object, not the live name
+
+This inherits `tb`'s existing invariant (the `session:window.pane` coordinate is
+display-only; identity is the stable id). `td` extends the label-on-object
+pattern across all three tmux levels:
+
+| Level | Stable tmux id | Stored label option |
+|---|---|---|
+| session | `$N` | session option `@td` |
+| window | `@N` | window option `@td` |
+| pane | `%N` | pane option `@tb_name` (+ `@tb_ns`) |
+
+`td` **always addresses by the stored label**, never by the live tmux
+session/window name. It sets the label at create time and scans for it on every
+`add`/`rm`/`list`. Consequences:
+
+- A human renaming a tmux window or session does **not** break `td` or `tb`:
+  the label rides the object's stable id. The live name and the path may diverge
+  cosmetically; `td list` shows the path (label) as the source of truth and the
+  live tmux name only as annotation.
+- `td add window proj/marketing` finds session `proj` by the session whose `@td`
+  label is `proj` — not by tmux's current name for it.
+
+### Collision contract
+
+`tb-core` today resolves a codeword by **first match** and does not enforce
+uniqueness at mark time (verified in `resolve_codeword`/`resolve_target` and
+`mark`). The "globally unique path" claim must be enforced, not assumed:
+
+- **`td add` fails closed** if the target codeword (path) already labels a live
+  object — no silent reuse, no second object with the same path.
+- **Resolution fails closed on ambiguity**: if a scan finds >1 object with the
+  same label, `tb-core` returns an error rather than picking the first. This
+  tightens a latent `tb-core` bug and lands as part of the `tmux-bridge` change.
+- A hand-created `tb mark` colliding with a `td` path surfaces as the same
+  ambiguity error on next resolve — caller must `unmark`/rename to proceed.
+
 ## Command surface
 
 ```
@@ -121,6 +172,18 @@ marking is conditional on what runs in the pane:
 `--cmd` is the primary fleet path: it makes spawn+launch atomic instead of
 spawn-then-`tb send`.
 
+**Initial pane of a new session/window.** `tmux new-session` and `new-window`
+each create one window+pane unavoidably. `td` adopts that pane rather than
+leaving it unlabelled:
+
+- `td add session proj [--cmd …]` → creates session `proj`, renames its default
+  window to a stable initial name, and auto-marks its sole pane as
+  `proj/main/main`. `--cmd`, if given, runs in that pane (else a shell + init).
+- `td add window proj/marketing [--cmd …]` → creates the window and auto-marks
+  its initial pane `proj/marketing/main`. `--cmd` runs there.
+- So after either command exactly one drivable, labelled pane exists — no orphan
+  shells. (Initial-pane name `main` vs `1` is an open question, below.)
+
 ## Namespace (the `tb` change)
 
 Problem: `td` marks many panes; without separation they flood `tb list`,
@@ -138,18 +201,25 @@ Fix — namespace the **listing**, not the **resolution**:
   works with no `--ns` flag, because codewords (paths) are globally unique.
   Namespace affects only enumerate-style commands.
 
-This is the only change to the `tmux-bridge` repo. It lives in the `tb` binary +
-`tb-core` mark store.
+The `tmux-bridge` changes are two, both small: (1) this `--ns` listing filter in
+the `tb` binary + `tb-core` mark store, and (2) the fail-closed-on-ambiguity
+resolution tightening from the Collision contract above.
 
 ## Lifecycle / cull
 
 Group teardown is the headline feature:
 
 - `td rm session proj` kills the tmux session **and** removes every `tb` mark
-  under `proj/…` (so no stale marks linger — analogous to `tb prune` but scoped
+  under `proj` (so no stale marks linger — analogous to `tb prune` but scoped
   and proactive).
 - `td rm window proj/marketing` / `td rm pane proj/marketing/seo` do the same at
   their level.
+- **Matching is path-segment-bounded, never string-prefix.** "under `proj`"
+  means the segment sequence `["proj", …]` — it matches `proj/marketing/seo` but
+  **not** `proj2/…` or a session literally named `project`. Same for window
+  culls (`proj/marketing` must not catch `proj/marketing2`). Implementation:
+  split the stored label on `/` and compare segment vectors, don't
+  `starts_with` on the raw string.
 - `td list` is the situational-awareness command: the current tree, each node
   annotated with its codeword and (for panes) `kind` via `tb-core`.
 
@@ -161,17 +231,41 @@ Group teardown is the headline feature:
 - **`layout` kind** (wrapping tmux `select-layout` presets) → deferred to v2;
   YAGNI until the basics are in use.
 
+## Output contract (JSON)
+
+JSON is the default; shapes are pinned here so the skill and tests don't bake in
+accidental fields. Mirror `tb`'s `output.rs` style (typed structs, `--plain`
+fallback). Sketch:
+
+- `add` → `{ "status": "added", "kind": "pane|window|session", "path": "proj/marketing/seo", "stable_id": "%23", "kind_detail": "shell|repl|…", "cmd": "…|null" }`
+- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "windows": [ { "path": "proj/marketing", "stable_id": "@7", "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl" } ] } ] } ] }`
+- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ] }`
+- error → `{ "error": "<machine_code>", "message": "<human>" }` with codes at
+  least: `path_exists`, `ambiguous_path`, `path_not_found`, `bad_path`,
+  `parent_missing`.
+
+These are the contract to lock during planning, not final field-by-field truth.
+
 ## Testing approach
 
 Mirror `tmux-bridge`: cargo integration tests that spin a real tmux server
 (headless), exercise create → mark → drive (via `tb-core`) → group-cull, and
-assert: paths resolve, `@tb_ns` filtering works in `tb list`, `td rm session`
-leaves zero stale marks. Reuse the existing docker/tmux test harness pattern
-where practical.
+assert:
+
+- paths resolve after a tmux **rename** of the window/session (label-on-object);
+- `td add` on an existing path fails with `path_exists`; a duplicate label makes
+  resolution fail with `ambiguous_path` (collision contract);
+- `td rm session proj` leaves zero stale marks and does **not** touch `proj2`
+  (segment-bounded matching);
+- `@tb_ns` filtering works in `tb list`.
+
+Reuse the existing docker/tmux test harness pattern where practical.
 
 ## Open questions for review
 
 1. Pane auto-naming scheme when the 3rd segment is omitted — `/1,/2,…` vs a
    word, and what the window's initial pane is called (`/main` vs `/1`).
 2. Should `td add window` / `td add session` accept an optional `--cmd` for
-   their initial pane too, or is `--cmd` pane-only?
+   their initial pane too, or is `--cmd` pane-only? (Spec currently says yes.)
+3. Source-graph determinism for the `tb-core` dep — pinned git rev (a),
+   submodule (b), or release checkout matrix (c). See Architecture.
