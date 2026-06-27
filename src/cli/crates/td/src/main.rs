@@ -2,6 +2,10 @@ use clap::Parser;
 
 #[allow(dead_code)]
 mod path;
+#[allow(dead_code)]
+mod tmux_topo;
+#[allow(dead_code)]
+mod snapshot;
 
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
