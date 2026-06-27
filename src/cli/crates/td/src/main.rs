@@ -8,6 +8,8 @@ mod tmux_topo;
 mod snapshot;
 #[allow(dead_code)]
 mod cull;
+#[allow(dead_code)]
+mod output;
 
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
