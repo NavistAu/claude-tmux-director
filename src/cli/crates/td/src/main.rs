@@ -1,5 +1,8 @@
 use clap::Parser;
 
+#[allow(dead_code)]
+mod path;
+
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
 struct Cli {
