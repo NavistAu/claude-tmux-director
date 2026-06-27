@@ -1,0 +1,25 @@
+use clap::Parser;
+
+#[derive(Parser)]
+#[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+    /// Output plain text instead of JSON
+    #[arg(long, global = true)]
+    plain: bool,
+}
+
+#[derive(clap::Subcommand)]
+enum Commands {
+    /// Print version and exit (placeholder until verbs land)
+    Version,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Version => println!("td {}", env!("CARGO_PKG_VERSION")),
+    }
+    let _ = cli.plain;
+}
