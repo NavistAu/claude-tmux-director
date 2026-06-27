@@ -10,6 +10,8 @@ mod snapshot;
 mod cull;
 #[allow(dead_code)]
 mod output;
+#[allow(dead_code)]
+mod spawn;
 
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
