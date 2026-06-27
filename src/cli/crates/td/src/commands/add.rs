@@ -1,0 +1,102 @@
+use crate::output::{die, print_json, AddResponse};
+use crate::path::{Kind, Path};
+use crate::spawn::{next_pane_index, split_anchor};
+use crate::snapshot;
+use crate::tmux_topo as tx;
+use crate::AddWhat;
+
+fn err<E: std::fmt::Display>(code: &str, e: E) -> ! { die(code, &e.to_string()) }
+
+pub fn run(what: AddWhat, _plain: bool) {
+    let topo = snapshot::capture().unwrap_or_else(|e| err("tmux", e));
+    let cwd = tx::cwd();
+    match what {
+        AddWhat::Session { name, cmd } => {
+            let path = Path::parse(&name).unwrap_or_else(|e| err("bad_path", e));
+            if path.kind() != Kind::Session { die("bad_path", "session path must be one segment"); }
+            if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
+            let mut live = name.clone();
+            let mut n = 2;
+            while tx::session_name_exists(&live) { live = format!("{name}-{n}"); n += 1; }
+            let sid = tx::new_session(&live, &cwd).unwrap_or_else(|e| err("tmux", e));
+            tx::set_session_label(&sid, &path.to_string()).ok();
+            let wid = first_window(&sid).unwrap_or_else(|| err("tmux", "no window in new session"));
+            tx::set_window_label(&wid, &format!("{path}/main")).ok();
+            let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
+            tx::set_pane_label(&pid, &format!("{path}/main/main"), path.session()).ok();
+            prime(&pid, cmd.as_deref());
+            print_json(&AddResponse { status:"added".into(), kind:"session".into(), path:path.to_string(), stable_id:sid, cmd });
+        }
+        AddWhat::Window { path, cmd } => {
+            let path = Path::parse(&path).unwrap_or_else(|e| err("bad_path", e));
+            if path.kind() != Kind::Window { die("bad_path", "window path must be two segments"); }
+            if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
+            let session = Path::parse(path.session()).unwrap();
+            let sid = find_session(&topo, &session).unwrap_or_else(|| die("parent_missing", &format!("session {session} not found")));
+            let wid = tx::new_window(&sid, &cwd).unwrap_or_else(|e| err("tmux", e));
+            tx::set_window_label(&wid, &path.to_string()).ok();
+            let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
+            tx::set_pane_label(&pid, &format!("{path}/main"), path.session()).ok();
+            prime(&pid, cmd.as_deref());
+            print_json(&AddResponse { status:"added".into(), kind:"window".into(), path:path.to_string(), stable_id:wid, cmd });
+        }
+        AddWhat::Pane { path, horiz, vert, from, cmd } => {
+            let path = parse_or_autoname(&topo, &path);
+            if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
+            let window = Path::parse(&path.segments()[..2].join("/")).unwrap();
+            let anchor = match &from {
+                Some(f) => {
+                    let fp = Path::parse(f).unwrap_or_else(|e| err("bad_path", e));
+                    let pane = find_pane(&topo, &fp).unwrap_or_else(|| die("path_not_found", &format!("--from {fp} not found")));
+                    let wid = find_window(&topo, &window).unwrap_or_else(|| die("parent_missing", &format!("window {window} not found")));
+                    if topo.panes[&pane].window_id != wid {
+                        die("foreign_split_anchor", &format!("--from {fp} is not in window {window}"));
+                    }
+                    pane
+                }
+                None => split_anchor(&topo, &window).unwrap_or_else(|| die("no_split_anchor", &format!("no labelled pane in {window}; pass --from"))),
+            };
+            let pid = tx::split_pane(&anchor, horiz && !vert, &cwd).unwrap_or_else(|e| err("tmux", e));
+            tx::set_pane_label(&pid, &path.to_string(), path.session()).ok();
+            prime(&pid, cmd.as_deref());
+            print_json(&AddResponse { status:"added".into(), kind:"pane".into(), path:path.to_string(), stable_id:pid, cmd });
+        }
+    }
+}
+
+fn prime(pane_id: &str, cmd: Option<&str>) {
+    if let Some(c) = cmd {
+        let _ = tx::tmux(&["send-keys", "-t", pane_id, "-l", c]);
+        let _ = tx::tmux(&["send-keys", "-t", pane_id, "Enter"]);
+    }
+}
+
+fn parse_or_autoname(topo: &snapshot::Topology, raw: &str) -> Path {
+    let p = Path::parse(raw).unwrap_or_else(|e| die("bad_path", &e.to_string()));
+    match p.kind() {
+        Kind::Pane => p,
+        Kind::Window => {
+            let idx = next_pane_index(topo, &p);
+            Path::parse(&format!("{p}/{idx}")).unwrap()
+        }
+        Kind::Session => die("bad_path", "pane path needs a window (2 or 3 segments)"),
+    }
+}
+
+fn exists(t: &snapshot::Topology, p: &Path) -> bool { matches_obj(t, p).is_some() }
+fn matches_obj(t: &snapshot::Topology, p: &Path) -> Option<String> {
+    match p.kind() { Kind::Session => find_session(t,p), Kind::Window => find_window(t,p), Kind::Pane => find_pane(t,p) }
+}
+fn find_session(t: &snapshot::Topology, p: &Path) -> Option<String> {
+    t.sessions.values().find(|s| s.label.as_ref() == Some(p)).map(|s| s.id.clone())
+}
+fn find_window(t: &snapshot::Topology, p: &Path) -> Option<String> {
+    t.windows.values().find(|w| w.label.as_ref() == Some(p)).map(|w| w.id.clone())
+}
+fn find_pane(t: &snapshot::Topology, p: &Path) -> Option<String> {
+    t.panes.values().find(|x| x.label.as_ref() == Some(p)).map(|x| x.id.clone())
+}
+fn first_window(sid: &str) -> Option<String> {
+    tx::tmux(&["list-windows", "-t", sid, "-F", "#{window_id}"]).ok()
+        .and_then(|s| s.lines().next().map(|x| x.to_string()))
+}

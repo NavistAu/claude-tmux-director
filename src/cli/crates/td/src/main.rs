@@ -1,38 +1,54 @@
 use clap::Parser;
 
-#[allow(dead_code)]
-mod path;
-#[allow(dead_code)]
-mod tmux_topo;
-#[allow(dead_code)]
-mod snapshot;
-#[allow(dead_code)]
-mod cull;
-#[allow(dead_code)]
-mod output;
-#[allow(dead_code)]
-mod spawn;
+#[allow(dead_code)] mod path;
+#[allow(dead_code)] mod snapshot;
+#[allow(dead_code)] mod tmux_topo;
+#[allow(dead_code)] mod cull;
+#[allow(dead_code)] mod output;
+#[allow(dead_code)] mod spawn;
+mod commands;
 
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
 struct Cli {
-    #[command(subcommand)]
-    command: Commands,
+    #[command(subcommand)] command: Commands,
     /// Output plain text instead of JSON
-    #[arg(long, global = true)]
-    plain: bool,
+    #[arg(long, global = true)] plain: bool,
 }
 
 #[derive(clap::Subcommand)]
 enum Commands {
-    /// Print version and exit (placeholder until verbs land)
-    Version,
+    /// Create a session, window, or pane
+    Add { #[command(subcommand)] what: AddWhat },
+    /// Show the managed topology (optionally scoped to a path)
+    List { path: Option<String> },
+    /// Cull a session, window, or pane
+    Rm { #[command(subcommand)] what: RmWhat },
+}
+
+#[derive(clap::Subcommand)]
+pub enum AddWhat {
+    Session { name: String, #[arg(long)] cmd: Option<String> },
+    Window  { path: String, #[arg(long)] cmd: Option<String> },
+    Pane    { path: String,
+              #[arg(long, short = 'h')] horiz: bool,
+              #[arg(long, short = 'v')] vert: bool,
+              #[arg(long)] from: Option<String>,
+              #[arg(long)] cmd: Option<String> },
+}
+
+#[derive(clap::Subcommand)]
+pub enum RmWhat {
+    Session { name: String, #[arg(long)] force: bool },
+    Window  { path: String, #[arg(long)] force: bool },
+    Pane    { path: String },
 }
 
 fn main() {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Version => println!("td {}", env!("CARGO_PKG_VERSION")),
+        Commands::Add { what } => commands::add::run(what, cli.plain),
+        Commands::List { path } => commands::list::run(path.as_deref(), cli.plain),
+        Commands::Rm { what } => commands::rm::run(what, cli.plain),
     }
-    let _ = cli.plain;
 }
