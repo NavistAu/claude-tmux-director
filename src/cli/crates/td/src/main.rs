@@ -6,6 +6,8 @@ mod path;
 mod tmux_topo;
 #[allow(dead_code)]
 mod snapshot;
+#[allow(dead_code)]
+mod cull;
 
 #[derive(Parser)]
 #[command(name = "td", about = "tmux-director: fleet topology lifecycle")]
