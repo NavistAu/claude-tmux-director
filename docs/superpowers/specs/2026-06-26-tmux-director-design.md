@@ -93,11 +93,13 @@ ceremony: `tb run proj/marketing/seo "..."`.
 - A window's auto-adopted initial pane is always named **`main`**
   (`proj/marketing/main`) — reserved, readable, distinct from explicit splits.
 - An omitted name on `td add pane` is **auto-indexed `1, 2, …`**, allocated
-  **monotonically**: next = (max numeric pane segment currently in that window)
-  + 1, scanning labels. Gaps from killed panes are **not reused** while any
-  numeric pane survives — so a freshly spawned worker never silently inherits a
-  path a stale handle/log referenced (kill `/2` with `/1,/3` present → next is
-  `/4`). `main` is not numbered; numeric panes start at `1`.
+  **monotonically**: next = (max numeric trailing segment among **all live pane
+  labels whose first two segments equal the target window path**) + 1 —
+  **regardless of where those panes physically live now**. A drifted
+  `proj/marketing/3` still counts, so allocation never collides with it. Gaps
+  from killed panes are **not reused** while any numeric pane survives (kill `/2`
+  with `/1,/3` present → next is `/4`). `main` is not numbered; numeric panes
+  start at `1`.
 
 Allowed path characters: each segment matches `[A-Za-z0-9_-]+`. `/` is the only
 separator; whitespace and shell metacharacters are rejected at `td add` time.
@@ -217,9 +219,14 @@ spawn-then-`tb send`.
   planning; the *contract* is "pane persists and stays drivable.")
 - **Shell-interpreted**: `--cmd` is a shell command string (quoting is shell
   quoting), not an argv vector.
-- **cwd/env**: inherits the split-source pane's cwd and the tmux session
-  environment. No `--cwd`/`--env` flags in v1 (YAGNI; the orchestrator can `cd`
-  inside `--cmd`).
+- **cwd/env (uniform across all three `add` verbs)**: every spawned object —
+  `add session`, `add window`, and `add pane` — sets its start directory
+  **explicitly to `td`'s own invocation cwd** (tmux `-c <td-cwd>`), not tmux's
+  ambient default and not the (focus-dependent) active pane. One deterministic
+  rule, no inheritance guessing. The orchestrator places work by `cd`-ing before
+  it calls `td`, or by prefixing `cd` inside `--cmd`. Environment is whatever
+  tmux propagates for a new pane (server/`update-environment`). No `--cwd`/`--env`
+  flags in v1 (YAGNI).
 - **Startup race**: if the mechanism sends the command after spawn rather than
   passing it to `split-window`, `td` must wait for the shell to be ready before
   sending (don't fire into a pty before the line editor is up). Planning picks
@@ -295,34 +302,53 @@ The blast radius must be **explicit, deterministic, and visible** even after a
 human has moved or mixed labelled objects. So cull is defined as a kill-*set*
 computed from labels, not as a physical `kill-session`/`kill-window` hammer.
 
-**Kill-set computation (deterministic).** `td rm <kind> <path>`:
+**Kill-set computation (deterministic, snapshot-before-mutate).** `td rm <kind>
+<path>` computes everything from a single up-front snapshot — **no tmux state is
+mutated until the whole plan is built**:
 
-1. **Snapshot** every object whose **label** is `<path>` itself or
-   segment-under it: the matching pane(s), window(s), and (for session) the
-   session. Matching is **path-segment-bounded, never string-prefix** — "under
-   `proj`" is the segment sequence `["proj", …]`, matching `proj/marketing/seo`
-   but **not** `proj2/…` or a session named `project`. Split the label on `/`
-   and compare segment vectors; never `starts_with` the raw string.
-2. **Collect stable ids**, dedupe (a drifted pane can be reached both by label
-   and by sitting inside a matched window — count it once).
-3. **Kill leaves-up**: panes first (`kill-pane` by `%N`), then any still-present
-   labelled windows, then the labelled session. tmux auto-collapses an emptied
-   window/session, so later kills may be no-ops — tolerate already-gone.
+1. **Match by label.** Find every object whose **label** is `<path>` itself or
+   segment-under it (the *target set*). Matching is **path-segment-bounded, never
+   string-prefix** — "under `proj`" is the segment sequence `["proj", …]`,
+   matching `proj/marketing/seo` but **not** `proj2/…` or a session named
+   `project`. Split the label on `/` and compare segment vectors.
+2. **Snapshot physical structure** of every object touched: for each matched
+   container (session/window) record *all* its current physical occupants
+   (labelled, foreign-labelled, or unlabelled); for each matched leaf record its
+   physical container chain. This snapshot — not a live re-query — is what makes
+   `killed`, `unmanaged_*`, and `foreign_*` reliable.
+3. **Compute the cascade closure.** Simulate killing the target set over the
+   snapshot: a window left with zero panes is destroyed by tmux; a session left
+   with zero windows is destroyed too. The closure = target set **+** every
+   container that empties as a consequence.
+4. **Detect foreign casualties** (see invariant below) from the closure.
+5. **Collect stable ids, dedupe** (a drifted pane is reachable both by label and
+   by sitting in a matched container — count once).
+6. **Kill leaves-up** by id (`%N` panes, then `@N` windows, then `$N` session);
+   tmux auto-collapses emptied containers, so later kills may be no-ops —
+   tolerate already-gone.
 
-Because the set is *by label*, a worker the human `move-window`/`join-pane`'d to
-another physical container is still found and killed; and because we kill by
-`%N` leaf-up, a `kill-session` never silently takes objects we didn't enumerate.
+Because the target set is *by label*, a worker the human
+`move-window`/`join-pane`'d elsewhere is still found and killed; because we kill
+by id leaf-up over a snapshot, nothing un-enumerated is silently taken.
 
-**Foreign-labelled occupants — fail closed.** A killed container td owns (a
-labelled session/window) may *physically* hold a pane/window labelled under a
-**different** path (another fleet the human dragged in). Destroying it would be
-cross-fleet collateral. So:
+**The no-collateral invariant — fail closed on any foreign-labelled casualty.**
+A single rule covers both directions of human mixing:
 
-- If the kill would take any object labelled **outside** `<path>`, `td rm`
-  **refuses** with `foreign_occupants`, listing them — unless `--force`.
-- **Unlabelled** occupants inside the radius are *not* protected: they're scratch
-  in your declared container and are taken (and reported in `killed`). Only
-  foreign **labels** trip the guard.
+- A foreign-labelled object (label **outside** `<path>`) that sits *inside* a
+  container we kill, **and**
+- a foreign-labelled *container* destroyed by the cascade because the target's
+  drifted object was its last occupant (e.g. `proj/marketing/seo` was
+  `join-pane`d as the only pane of foreign window `other/foo` — killing `seo`
+  destroys `other/foo`),
+
+are **the same kind of cross-fleet collateral**. If the cascade closure (step 3)
+destroys **any** object labelled outside `<path>`, `td rm` **refuses** with
+`foreign_occupants`, listing every foreign casualty — unless `--force`, which
+takes them and records them in `forced_foreign`.
+
+- **Unlabelled** casualties are *not* protected — scratch with no fleet identity;
+  taken and reported in `killed`. Only foreign **labels** trip the guard, whether
+  occupant or cascaded container.
 
 **Cascade guard — each verb destroys only its named level.** `kill-pane` on a
 window's last pane destroys the window (and a last window destroys the session).
@@ -395,6 +421,12 @@ assert:
   `td rm window proj/marketing`: refuses `foreign_occupants` listing it; `--force`
   takes it and records it in `forced_foreign`; an *unlabelled* occupant is taken
   without `--force`;
+- **cascade into a foreign container (the symmetric case):** `join-pane`
+  `proj/marketing/seo` as the *sole* pane of foreign window `other/foo`, then
+  `td rm session proj`: refuses `foreign_occupants` because killing `seo` would
+  destroy `other/foo`; `--force` kills it and lists `other/foo` in
+  `forced_foreign`; if instead `seo`'s drifted host is *unlabelled*, the host is
+  taken without `--force`;
 - a drifted descendant living in another session is killed by `td rm session`
   (label kill-set) and counted once, not double-killed (dedupe / leaves-up);
 - `@tb_ns` filtering works in `tb list`.
