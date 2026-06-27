@@ -58,7 +58,7 @@ pub fn capture() -> Result<Topology> {
     for line in tmux(&["list-sessions", "-F", "#{session_id}|#{session_name}|#{@td}"])?.lines() {
         if let Some(s) = Topology::parse_session_line(line) { topo.sessions.insert(s.id.clone(), s); }
     }
-    for line in tmux(&["list-windows", "-a", "-F", "#{window_id}|#{session_id}|#{@td}"])?.lines() {
+    for line in tmux(&["list-windows", "-a", "-F", "#{window_id}|#{session_id}|#{@td_w}"])?.lines() {
         let p: Vec<&str> = line.splitn(3, '|').collect();
         if p.len() < 2 { continue; }
         let w = WindowNode {

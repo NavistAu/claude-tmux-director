@@ -13,8 +13,18 @@ pub enum TmuxError {
 
 pub type Result<T> = std::result::Result<T, TmuxError>;
 
+/// Run a tmux command and return its stdout.
+///
+/// Test-isolation override: if `TD_TMUX_SOCKET` is set and non-empty the function
+/// prepends `-L <socket>` so that the command targets a private tmux server instead
+/// of the user's default server. This env var must never be set in production.
 pub fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux").args(args).output().map_err(|e| {
+    let mut cmd = Command::new("tmux");
+    if let Ok(sock) = std::env::var("TD_TMUX_SOCKET") {
+        if !sock.is_empty() { cmd.arg("-L").arg(sock); }
+    }
+    cmd.args(args);
+    let out = cmd.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { TmuxError::NotRunning } else { TmuxError::Io(e) }
     })?;
     if !out.status.success() {
@@ -51,8 +61,11 @@ fn ignore_gone(r: Result<String>) -> Result<()> {
     match r { Ok(_) => Ok(()), Err(TmuxError::Failed(_)) => Ok(()), Err(e) => Err(e) }
 }
 
-/// Set the `@td` label option on a window (`-w`) or session (`-t`).
-pub fn set_window_label(id: &str, path: &str) -> Result<()> { tmux(&["set-option", "-w", "-t", id, "@td", path]).map(|_| ()) }
+/// Set the label option on a window or session.
+///
+/// Windows use `@td_w` (not `@td`) to avoid tmux's option inheritance shadowing the
+/// session-scoped `@td` when `#{@td}` is formatted from a `list-sessions` call.
+pub fn set_window_label(id: &str, path: &str) -> Result<()> { tmux(&["set-option", "-w", "-t", id, "@td_w", path]).map(|_| ()) }
 pub fn set_session_label(id: &str, path: &str) -> Result<()> { tmux(&["set-option", "-t", id, "@td", path]).map(|_| ()) }
 /// Set `@tb_name` + `@tb_ns` on a pane (interop with `tb`).
 pub fn set_pane_label(id: &str, path: &str, ns: &str) -> Result<()> {
