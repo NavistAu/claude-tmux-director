@@ -30,11 +30,13 @@ enum Commands {
 pub enum AddWhat {
     Session { name: String, #[arg(long)] cmd: Option<String> },
     Window  { path: String, #[arg(long)] cmd: Option<String> },
+    #[command(disable_help_flag = true)]
     Pane    { path: String,
               #[arg(long, short = 'h')] horiz: bool,
               #[arg(long, short = 'v')] vert: bool,
               #[arg(long)] from: Option<String>,
-              #[arg(long)] cmd: Option<String> },
+              #[arg(long)] cmd: Option<String>,
+              #[arg(long, action = clap::ArgAction::Help)] help: Option<bool> },
 }
 
 #[derive(clap::Subcommand)]

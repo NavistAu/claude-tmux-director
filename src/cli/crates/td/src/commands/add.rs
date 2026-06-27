@@ -40,7 +40,7 @@ pub fn run(what: AddWhat, _plain: bool) {
             prime(&pid, cmd.as_deref());
             print_json(&AddResponse { status:"added".into(), kind:"window".into(), path:path.to_string(), stable_id:wid, cmd });
         }
-        AddWhat::Pane { path, horiz, vert, from, cmd } => {
+        AddWhat::Pane { path, horiz, vert, from, cmd, help: _ } => {
             let path = parse_or_autoname(&topo, &path);
             if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
             let window = Path::parse(&path.segments()[..2].join("/")).unwrap();
