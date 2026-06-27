@@ -17,7 +17,7 @@
 
 ## PART A — `tmux-bridge` changes (repo: `~/ws/claude/tmux-bridge`)
 
-These are independently shippable. Do Part A first; Part B's release pins the resulting `tb-core` rev.
+These are independently shippable, and independent of Part B (no shared code). Either order works.
 
 ### Task A1: `tb-core` resolution fails closed on duplicate codewords
 
@@ -314,9 +314,10 @@ git add src/cli/crates/tb/src/main.rs src/cli/crates/tb/src/commands/list.rs src
 git commit -m "feat(tb): --ns/--all-ns filter for list, clear, prune"
 ```
 
-- [ ] **Step 6: Record the pin for Part B**
+- [ ] **Step 6: (none)**
 
-Run: `git rev-parse HEAD` and note the sha — Part B Task B1 pins `tb-core` to it.
+Part B is standalone (no `tb-core` dep), so there is no sha to record. Part A and
+Part B are independent and may be implemented in either order.
 
 ---
 
@@ -345,9 +346,15 @@ edition = "2024"
 license = "MIT"
 ```
 
-- [ ] **Step 2: Crate manifest with pinned `tb-core` + dev patch**
+- [ ] **Step 2: Crate manifest (standalone — no `tb-core` dep)**
 
-Create `src/cli/crates/td/Cargo.toml` (replace `<PIN>` with the sha from Task A3 Step 6, and `<OWNER>` with the GitHub owner):
+`td` is standalone: it reimplements its small tmux-exec layer and uses plain
+string ids (`%N`/`@N`/`$N`) it never parses, so it does **not** link `tb-core`.
+Interop with `tb` is purely the `@tb_name`/`@tb_ns` tmux-option convention; `tb`
+is expected on PATH at runtime. This makes Part A and Part B fully independent
+(no sha pin, no cross-repo patch).
+
+Create `src/cli/crates/td/Cargo.toml`:
 
 ```toml
 [package]
@@ -356,7 +363,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-tb-core = { git = "https://github.com/<OWNER>/tmux-bridge", rev = "<PIN>" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -364,10 +370,6 @@ thiserror = "2"
 
 [dev-dependencies]
 serde_json = "1"
-
-# Local dev: build against the sibling checkout, no network needed.
-[patch."https://github.com/<OWNER>/tmux-bridge"]
-tb-core = { path = "../../../../tmux-bridge/src/cli/crates/tb-core" }
 
 [[test]]
 name = "integration"
@@ -409,13 +411,13 @@ fn main() {
 - [ ] **Step 4: Build**
 
 Run: `cd src/cli && cargo build`
-Expected: compiles (downloads `tb-core` metadata, then uses the patch path). If the GitHub URL is unreachable and blocks resolution, temporarily set the dependency itself to `{ path = "../../../../tmux-bridge/src/cli/crates/tb-core" }` for dev and restore the git+patch form before release.
+Expected: compiles with no network access (no external path/git deps).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add src/cli mise.toml .gitignore
-git commit -m "feat(td): scaffold workspace, binary, pinned tb-core dep"
+git commit -m "feat(td): scaffold standalone workspace + binary"
 ```
 
 ---

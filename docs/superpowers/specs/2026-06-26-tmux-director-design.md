@@ -36,23 +36,22 @@ Explicitly **out** of scope (future orchestration spec):
 
 ## Architecture
 
-Two repos, one shared library, distributed as prebuilt binaries.
+Two repos, two standalone binaries, distributed as prebuilt binaries.
 
-- **`tmux-bridge`** (existing): owns `tb`, `tb-vault`, and the `tb-core` crate.
-- **`tmux-director`** (new): owns `td` + its skill. It depends on the
-  `tb-core` crate from the sibling `tmux-bridge` repo (never crates.io).
-  - End users never see the source dep: `td` ships as a prebuilt binary via
-    GitHub Releases (the existing `ensure-binary.sh` SessionStart pattern).
-  - **Source-graph determinism (RESOLVED).** `tb-core` is a **pinned git dep** —
-    `tb-core = { git = "…tmux-bridge", rev = "<sha>" }` — with a local `[patch]`
-    to the sibling `../tmux-bridge/...` path for dev (instant edit loop). The pin
-    makes release builds reproducible without crates.io and is what couples the
-    `--ns`/ambiguity changes in `tb` to the `td` build that consumes them: bump
-    the rev to adopt them.
+- **`tmux-bridge`** (existing): owns `tb`, `tb-vault`, `tb-core`.
+- **`tmux-director`** (new): owns `td` + its skill.
+  - **Standalone (RESOLVED — supersedes earlier "pinned git dep").** `td` does
+    **not** link `tb-core`. It reimplements its small tmux-exec layer and uses
+    plain string ids (`%N`/`@N`/`$N`) it never parses, so there's nothing to
+    share at the source level. This removes the cross-repo build coupling
+    entirely; Part A (`tb`) and Part B (`td`) are independent. (The user offered
+    this explicitly as "just expect `tb` on PATH.")
   - **Runtime independence.** `td` and `tb` are independent binaries, both
-    expected on PATH. `td` does **not** shell out to `tb`; interop is purely
-    through tmux options (`@td`/`@tb_name`/`@tb_ns`), which `tb` already reads.
-    The skill tells the agent: `td` for topology, `tb` for driving a pane.
+    expected on PATH. `td` does **not** shell out to `tb`; interop is purely the
+    `@td`/`@tb_name`/`@tb_ns` tmux-option **convention**, which `tb` already
+    reads. The skill tells the agent: `td` for topology, `tb` for driving a pane.
+  - End users get `td` as a prebuilt binary via GitHub Releases (the existing
+    `ensure-binary.sh` SessionStart pattern).
 
 ### Division of labour
 
@@ -60,11 +59,9 @@ Two repos, one shared library, distributed as prebuilt binaries.
 |---|---|
 | Create/destroy sessions, windows, panes; group teardown; topology listing | `td` (calls tmux directly) |
 | Per-pane interaction (run/send/read/status/signal) | `tb` (unchanged) |
-| Pane identity (`PaneId`/`%N`), tmux wrappers, mark store | `tb-core` (shared) |
 
-`td` links `tb-core` for shared primitives (pane-id parsing, tmux helpers, the
-`@tb_name` mark convention) rather than calling out to the `tb` binary. (Runtime
-independence and the `td`-vs-`tb` split are stated under Architecture above.)
+`td` and `tb` share no code; they cooperate only through the `@tb_name`/`@tb_ns`
+tmux-option convention (a `td`-created pane's path *is* its `tb` codeword).
 
 ## Addressing model
 
@@ -185,7 +182,7 @@ td add window  <session>/<name> [--cmd "..."]    # new window in an existing ses
 td add pane    <session>/<window>[/<name>] [-h|-v] [--from <pane-path>] [--cmd "..."]
                                                  #   split a pane in the window into a new pane
 td list [<path>]                                 # topology tree: session > window > pane,
-                                                 #   each with codeword + kind (from tb-core)
+                                                 #   each with codeword + kind (pane_current_command)
 td rm session <session> [--force]                # cull session's label-subtree (see Lifecycle)
 td rm window  <session>/<window> [--force]       # cull window's label-subtree
                                                  #   --force (session/window): take foreign-labelled casualties too
@@ -425,8 +422,8 @@ fix the *intent and field set*; exact names are settled then.
 ## Testing approach
 
 Mirror `tmux-bridge`: cargo integration tests that spin a real tmux server
-(headless), exercise create → mark → drive (via `tb-core`) → group-cull, and
-assert:
+(headless), exercise create → mark → drive (via `tb` for interop) → group-cull,
+and assert:
 
 - paths resolve after a tmux **rename** of the window/session (label-on-object);
 - `td add` on an existing path fails with `path_exists`; a duplicate label makes
@@ -473,6 +470,6 @@ All resolved — spec is implementation-ready:
    auto-index `1,2,…` monotonically (no gap reuse). See Pane naming.
 2. ~~`--cmd` on `add window`/`add session`~~ — **Resolved:** yes, priming the
    initial pane is supported on all three `add` verbs.
-3. ~~`tb-core` dep mechanism~~ — **Resolved:** pinned git dep (with local
-   `[patch]` for dev); `td`/`tb` independent at runtime, `td` never shells out.
-   See Architecture.
+3. ~~`tb-core` dep mechanism~~ — **Resolved:** none — `td` is standalone (no
+   `tb-core` link); `td`/`tb` cooperate only via the tmux-option convention,
+   `tb` expected on PATH. See Architecture.
