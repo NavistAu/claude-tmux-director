@@ -121,6 +121,15 @@ session/window name. It sets the label at create time and scans for it on every
 - `td add window proj/marketing` finds session `proj` by the session whose `@td`
   label is `proj` — not by tmux's current name for it.
 
+**Create-time live-name collisions.** The live tmux session/window name is
+cosmetic (a status-bar convenience); identity is the `@td` label. `td` sets the
+live name to the path segment *for readability* but does **not** require it: if
+an unrelated unlabelled tmux session already holds that live name, `td` creates
+its session anyway and disambiguates the live name (suffix, e.g. `proj-2`) while
+the label stays `proj`. Path uniqueness is checked against **labels**, not live
+names — a pre-existing unlabelled `proj` session never blocks `td add session
+proj`.
+
 ### Collision contract
 
 `tb-core` today resolves a codeword by **first match** and does not enforce
@@ -144,15 +153,15 @@ td <verb> <kind> <path> [args]
 Verbs: `list` | `add` | `rm`. Kinds: `session` | `window` | `pane`.
 
 ```
-td add session <name>                       # new detached session (heavyweight, deliberate)
-td add window  <session>/<name>             # new window in an existing session
-td add pane    <session>/<window>[/<name>] [-h|-v] [--cmd "..."]
-                                            #   split a window into a new pane
-td list [<path>]                            # topology tree: session > window > pane,
-                                            #   each with codeword + kind (from tb-core)
-td rm session <session>                     # kill session + unmark all marks under it
-td rm window  <session>/<window>            # kill window + unmark its panes
-td rm pane    <session>/<window>/<pane>     # kill one pane + unmark it
+td add session <name> [--cmd "..."]              # new detached session (heavyweight, deliberate)
+td add window  <session>/<name> [--cmd "..."]    # new window in an existing session
+td add pane    <session>/<window>[/<name>] [-h|-v] [--from <pane-path>] [--cmd "..."]
+                                                 #   split a pane in the window into a new pane
+td list [<path>]                                 # topology tree: session > window > pane,
+                                                 #   each with codeword + kind (from tb-core)
+td rm session <session>                          # kill session + unmark all marks under it
+td rm window  <session>/<window>                 # kill window + unmark its panes
+td rm pane    <session>/<window>/<pane>          # kill one pane + unmark it
 ```
 
 Output is JSON by default (consistent with `tb`), `--plain` for humans.
@@ -171,6 +180,38 @@ marking is conditional on what runs in the pane:
 
 `--cmd` is the primary fleet path: it makes spawn+launch atomic instead of
 spawn-then-`tb send`.
+
+#### `--cmd` execution contract
+
+- **The pane always runs a shell; `--cmd` is run *inside* it**, not exec-ed as
+  the pane's root process. So the pane **survives the command exiting or
+  crashing** — it drops back to a live, drivable shell, and `tb read` shows the
+  command's output/error. (Mechanism — wrapper `sh -c '<cmd>; exec $SHELL'` vs
+  `remain-on-exit on` vs send-after-ready — is an implementation choice for
+  planning; the *contract* is "pane persists and stays drivable.")
+- **Shell-interpreted**: `--cmd` is a shell command string (quoting is shell
+  quoting), not an argv vector.
+- **cwd/env**: inherits the split-source pane's cwd and the tmux session
+  environment. No `--cwd`/`--env` flags in v1 (YAGNI; the orchestrator can `cd`
+  inside `--cmd`).
+- **Startup race**: if the mechanism sends the command after spawn rather than
+  passing it to `split-window`, `td` must wait for the shell to be ready before
+  sending (don't fire into a pty before the line editor is up). Planning picks
+  the mechanism that avoids this.
+
+#### Split target (determinism)
+
+`tmux split-window` splits a *pane*; given only a window it splits that window's
+**active** pane — which a human changes just by focusing elsewhere. `td` must not
+depend on focus:
+
+- `td` **always resolves the split target to a stable `%N` and passes `-t %N`**
+  explicitly — never the implicit active pane.
+- Default target = the window's **`main`** pane (the labelled initial pane). So
+  repeated `td add pane proj/marketing/<x>` deterministically fan out from
+  `main` regardless of where the human is looking.
+- `--from <pane-path>` overrides the target (e.g. split a specific worker).
+- `-h`/`-v` set split direction as before.
 
 **Initial pane of a new session/window.** `tmux new-session` and `new-window`
 each create one window+pane unavoidably. `td` adopts that pane rather than
@@ -223,6 +264,20 @@ Group teardown is the headline feature:
 - `td list` is the situational-awareness command: the current tree, each node
   annotated with its codeword and (for panes) `kind` via `tb-core`.
 
+**Unmanaged children (human intervention).** Humans may split panes or open
+windows directly inside a labelled session. The model:
+
+- **A `td rm` at level X is `tmux kill-<X>` — it kills the whole tmux object at
+  that level, labelled descendants or not.** The session/window is the declared
+  *blast radius*; that's the point of group teardown. So `td rm session proj`
+  can take unmanaged children with it.
+- To make that non-surprising, **`td list` surfaces unmanaged children**: it
+  shows the labelled tree as the managed structure but annotates each window/
+  session with a count (and ids) of unlabelled panes/windows present. Nothing td
+  would destroy is invisible beforehand.
+- `td rm`'s JSON `killed` lists every pane id actually killed (managed or not),
+  so the teardown is auditable after the fact.
+
 ## Out of scope / deferred
 
 - **Orchestration policy** (guardrails, caps, reuse-before-create, organisation
@@ -233,18 +288,17 @@ Group teardown is the headline feature:
 
 ## Output contract (JSON)
 
-JSON is the default; shapes are pinned here so the skill and tests don't bake in
-accidental fields. Mirror `tb`'s `output.rs` style (typed structs, `--plain`
-fallback). Sketch:
+JSON is the default (mirror `tb`'s `output.rs` style — typed structs, `--plain`
+fallback). **Status: provisional sketch — these shapes are finalized as the first
+step of planning, before any code or test depends on them.** The shapes below
+fix the *intent and field set*; exact names are settled then.
 
 - `add` → `{ "status": "added", "kind": "pane|window|session", "path": "proj/marketing/seo", "stable_id": "%23", "kind_detail": "shell|repl|…", "cmd": "…|null" }`
-- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "windows": [ { "path": "proj/marketing", "stable_id": "@7", "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl" } ] } ] } ] }`
-- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ] }`
+- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged": [ "@9" ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged": [ "%30" ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl" } ] } ] } ] }` — `unmanaged` lists unlabelled children present at each level.
+- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ] }` — `killed` includes unmanaged panes taken by the teardown.
 - error → `{ "error": "<machine_code>", "message": "<human>" }` with codes at
   least: `path_exists`, `ambiguous_path`, `path_not_found`, `bad_path`,
   `parent_missing`.
-
-These are the contract to lock during planning, not final field-by-field truth.
 
 ## Testing approach
 
@@ -257,6 +311,12 @@ assert:
   resolution fail with `ambiguous_path` (collision contract);
 - `td rm session proj` leaves zero stale marks and does **not** touch `proj2`
   (segment-bounded matching);
+- repeated `td add pane` fan out from `main` regardless of which pane is active
+  (split-target determinism); `--from` redirects the split;
+- `td add session proj` succeeds when an unlabelled tmux session named `proj`
+  already exists (live-name collision → label is source of truth);
+- a `--cmd` pane survives the command exiting (pane drops to a drivable shell);
+- `td list` reports a human-added unmanaged pane under its window;
 - `@tb_ns` filtering works in `tb list`.
 
 Reuse the existing docker/tmux test harness pattern where practical.
