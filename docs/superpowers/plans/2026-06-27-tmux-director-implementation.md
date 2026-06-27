@@ -977,12 +977,18 @@ use serde::Serialize;
     #[serde(skip_serializing_if = "Option::is_none")] pub cmd: Option<String>,
 }
 
-#[derive(Serialize)] pub struct RmResponse {
-    pub status: String, pub kind: String, pub path: String,
-    pub killed: Vec<String>, pub unmarked: Vec<String>, pub forced_foreign: Vec<String>,
+#[derive(Serialize)] pub struct ForeignRef { pub id: String, pub path: String }
+
+/// Casualty set typed by level — a flat id list would be ambiguous since the
+/// set spans panes/windows/sessions.
+#[derive(Serialize)] pub struct KilledSet {
+    pub panes: Vec<String>, pub windows: Vec<String>, pub sessions: Vec<String>,
 }
 
-#[derive(Serialize)] pub struct ForeignRef { pub id: String, pub path: String }
+#[derive(Serialize)] pub struct RmResponse {
+    pub status: String, pub kind: String, pub path: String,
+    pub killed: KilledSet, pub unmarked: Vec<String>, pub forced_foreign: Vec<ForeignRef>,
+}
 
 #[derive(Serialize)] pub struct PaneOut { pub path: String, pub stable_id: String, pub kind: String, pub drifted: bool }
 #[derive(Serialize)] pub struct WindowOut {
@@ -1586,7 +1592,7 @@ Replace `rm.rs`:
 
 ```rust
 use crate::cull::plan_cull;
-use crate::output::{die, print_json, RmResponse};
+use crate::output::{die, print_json, ForeignRef, KilledSet, RmResponse};
 use crate::path::{Kind, Path};
 use crate::snapshot::{self, Topology};
 use crate::tmux_topo as tx;
@@ -1622,13 +1628,11 @@ pub fn run(what: RmWhat, _plain: bool) {
     for id in &plan.windows { tx::kill_window(id).ok(); }
     for id in &plan.sessions { tx::kill_session(id).ok(); }
 
-    let mut killed = plan.panes.clone();
-    killed.extend(plan.windows.clone());
-    killed.extend(plan.sessions.clone());
     print_json(&RmResponse {
         status: "removed".into(), kind: kind_word.into(), path: target.to_string(),
-        killed, unmarked: plan.unmarked,
-        forced_foreign: plan.foreign.into_iter().map(|f| f.id).collect(),
+        killed: KilledSet { panes: plan.panes, windows: plan.windows, sessions: plan.sessions },
+        unmarked: plan.unmarked,
+        forced_foreign: plan.foreign.into_iter().map(|f| ForeignRef { id: f.id, path: f.path }).collect(),
     });
 }
 

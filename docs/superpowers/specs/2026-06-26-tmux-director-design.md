@@ -62,9 +62,9 @@ Two repos, one shared library, distributed as prebuilt binaries.
 | Per-pane interaction (run/send/read/status/signal) | `tb` (unchanged) |
 | Pane identity (`PaneId`/`%N`), tmux wrappers, mark store | `tb-core` (shared) |
 
-`td` does **not** wrap the `tb` binary as a subprocess. It links `tb-core` and
-calls its functions directly (marking, pane-id resolution, tmux helpers). The
-skill instructs the agent: `td` for topology, `tb` for driving a pane.
+`td` links `tb-core` for shared primitives (pane-id parsing, tmux helpers, the
+`@tb_name` mark convention) rather than calling out to the `tb` binary. (Runtime
+independence and the `td`-vs-`tb` split are stated under Architecture above.)
 
 ## Addressing model
 
@@ -281,7 +281,9 @@ annoying hand-driven `tb` work in the same tmux server.
 Fix — namespace the **listing**, not the **resolution**:
 
 - New `@tb_ns` tmux pane option, default `"default"`.
-- `td` marks its panes with `@tb_ns = <session name>` (the path's top segment).
+- `td` marks its panes with `@tb_ns =` the **session label** (the path's top
+  segment), *not* the tmux live session name — so a live-name disambiguation
+  suffix never leaks into the namespace.
 - `tb list` / `tb clear` / `tb prune` gain `--ns <name>` and `--all-ns`; they
   show/operate on `default` only unless told otherwise.
   - `tb list` → your hand-driven panes only.
@@ -382,14 +384,20 @@ physical container reports its non-owned occupants split by type:
 a teardown could destroy is invisible beforehand, and `td rm`'s JSON `killed`
 lists every id actually killed for after-the-fact audit.
 
-**Scoped `td list <path>` is the rm preflight — same scope as the cull.** It
-shows the label subtree under `<path>` (drifted members included, flagged
-`drifted`) **and** the `unmanaged_*`/`foreign_*` occupants of every physical
-container that subtree currently touches — i.e. exactly the casualty set `td rm
-<path>` would compute (§ Lifecycle), minus nothing. So `td list proj/marketing`
-previews precisely what `td rm window proj/marketing` would take and which
-foreign casualties would trip the guard. `td list` with no path is the whole
-forest under management.
+**Scoped `td list <path>` is the rm preflight.** No `kind` word — the **path
+arity selects the scope** (1 segment = session, 2 = window, 3 = pane), the same
+arity→kind rule the `Path` type enforces; `td list` with no path is the whole
+managed forest. It shows the label subtree under `<path>` (drifted members
+included, flagged `drifted`) **and** the `unmanaged_*`/`foreign_*` occupants of
+every physical container that subtree currently touches. This previews the great
+majority of what `td rm <path>` would take.
+
+It is a *preview*, not the authoritative gate: a target leaf that drifted into a
+foreign container in **another, out-of-scope session** can be a cascade casualty
+that a subtree-rooted listing won't render. `td rm` is the authority — it
+computes the full casualty set and **fails closed listing every foreign casualty
+before destroying anything** (§ Lifecycle), so nothing foreign is ever destroyed
+unseen even if the preflight didn't surface it.
 
 ## Out of scope / deferred
 
@@ -408,7 +416,7 @@ fix the *intent and field set*; exact names are settled then.
 
 - `add` → `{ "status": "added", "kind": "pane|window|session", "path": "proj/marketing/seo", "stable_id": "%23", "kind_detail": "shell|repl|…", "cmd": "…|null" }`
 - `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged_windows": [ "@9" ], "foreign_windows": [ {"id":"@8","path":"other/x"} ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged_panes": [ "%30" ], "foreign_panes": [ {"id":"%31","path":"other/foo/bar"} ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl", "drifted": false } ] } ] } ] }` — `unmanaged_*` are unlabelled occupants; `foreign_*` are occupants labelled under another path; `drifted` flags physical-parent ≠ label-parent.
-- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ], "forced_foreign": [] }` — `killed` lists every id taken (incl. unlabelled occupants); `forced_foreign` lists foreign-labelled ids taken under `--force`.
+- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": { "panes": ["%23","%24"], "windows": ["@7"], "sessions": ["$3"] }, "unmarked": [ "proj/marketing/seo", … ], "forced_foreign": [ {"id":"@8","path":"other/x"} ] }` — `killed` is **typed by level** (the casualty set spans panes/windows/sessions, so a flat id list would be ambiguous); each `killed.*` array includes unlabelled occupants taken. `forced_foreign` lists the foreign-labelled casualties (any level) taken under `--force`, as `{id, path}` objects.
 - error → `{ "error": "<machine_code>", "message": "<human>" }` with codes at
   least: `path_exists`, `ambiguous_path`, `path_not_found`, `bad_path`,
   `parent_missing`, `last_pane`, `last_window`, `no_split_anchor`,
