@@ -1,0 +1,20 @@
+{
+  "name": "claude-tmux-director",
+  "version": "0.1.0",
+  "description": "Fleet topology lifecycle for tmux: create/list/cull sessions, windows, panes by stable label. Composes with claude-tmux-bridge.",
+  "author": {
+    "name": "navistau"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/ensure-binary.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
