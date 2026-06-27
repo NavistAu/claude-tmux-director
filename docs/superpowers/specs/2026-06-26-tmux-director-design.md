@@ -43,19 +43,16 @@ Two repos, one shared library, distributed as prebuilt binaries.
   `tb-core` crate from the sibling `tmux-bridge` repo (never crates.io).
   - End users never see the source dep: `td` ships as a prebuilt binary via
     GitHub Releases (the existing `ensure-binary.sh` SessionStart pattern).
-  - **Source-graph determinism (OPEN — needs decision).** A raw relative
-    `path = "../tmux-bridge/..."` dep is fine for local dev but makes a release
-    build depend on whatever happens to be checked out at that sibling path. To
-    keep release builds deterministic **without** publishing to crates.io, pick
-    one:
-    - **(a) pinned git dep** — `tb-core = { git = "…tmux-bridge", rev = "…" }`,
-      with a local `[patch]` to the sibling path for dev. Recommended: explicit
-      pin, dev override stays ergonomic.
-    - **(b) git submodule** of `tmux-bridge` at a pinned commit.
-    - **(c) documented release checkout matrix** — release CI checks out a
-      named `tmux-bridge` ref before building. Simplest, least robust.
-    Either way the `--ns` change to `tb` and the `td` build that consumes it must
-    advance together; the pin is what couples them.
+  - **Source-graph determinism (RESOLVED).** `tb-core` is a **pinned git dep** —
+    `tb-core = { git = "…tmux-bridge", rev = "<sha>" }` — with a local `[patch]`
+    to the sibling `../tmux-bridge/...` path for dev (instant edit loop). The pin
+    makes release builds reproducible without crates.io and is what couples the
+    `--ns`/ambiguity changes in `tb` to the `td` build that consumes them: bump
+    the rev to adopt them.
+  - **Runtime independence.** `td` and `tb` are independent binaries, both
+    expected on PATH. `td` does **not** shell out to `tb`; interop is purely
+    through tmux options (`@td`/`@tb_name`/`@tb_ns`), which `tb` already reads.
+    The skill tells the agent: `td` for topology, `tb` for driving a pane.
 
 ### Division of labour
 
@@ -187,9 +184,10 @@ td add pane    <session>/<window>[/<name>] [-h|-v] [--from <pane-path>] [--cmd "
                                                  #   split a pane in the window into a new pane
 td list [<path>]                                 # topology tree: session > window > pane,
                                                  #   each with codeword + kind (from tb-core)
-td rm session <session>                          # kill session + unmark all marks under it
-td rm window  <session>/<window>                 # kill window + unmark its panes
+td rm session <session> [--force]                # cull session's label-subtree (see Lifecycle)
+td rm window  <session>/<window> [--force]       # cull window's label-subtree
 td rm pane    <session>/<window>/<pane>          # kill one pane + unmark it
+                                                 #   --force: take foreign-labelled occupants too
 ```
 
 Output is JSON by default (consistent with `tb`), `--plain` for humans.
@@ -226,6 +224,12 @@ spawn-then-`tb send`.
   passing it to `split-window`, `td` must wait for the shell to be ready before
   sending (don't fire into a pty before the line editor is up). Planning picks
   the mechanism that avoids this.
+- **A command pane stays a send/read pane for its whole life** — including after
+  the command exits and it drops to a shell. It is **never** auto-`tb init`-ed,
+  so `tb run`'s invisible exit-code capture is *intentionally absent* there
+  (the pane's purpose is interactive driving, and detecting exit+shell-readiness
+  to retro-init isn't worth it). Need exit-code capture? Spawn a bare shell pane
+  (no `--cmd`), or source `tb init` in it yourself.
 
 #### Split target (determinism)
 
@@ -238,11 +242,16 @@ depend on focus:
 - Default target = the window's **`main`** pane (the labelled initial pane). So
   repeated `td add pane proj/marketing/<x>` deterministically fan out from
   `main` regardless of where the human is looking.
-- **If `main` is gone** (a human killed it), fall back deterministically to the
-  labelled pane in that window with the **lexicographically smallest path**
-  (focus-independent). If the window has *no* labelled pane left, fail with
-  `no_split_anchor` — the caller passes `--from` or recreates the window.
-- `--from <pane-path>` overrides the target (e.g. split a specific worker).
+- **If `main` is gone** (a human killed it), fall back deterministically:
+  smallest **numeric** labelled pane by *integer* value (so `/2` before `/10`),
+  else the lexicographically-smallest *explicit* (non-numeric) name. If the
+  window has *no* labelled pane left, fail with `no_split_anchor` — the caller
+  passes `--from` or recreates the window.
+- `--from <pane-path>` overrides the target (e.g. split a specific worker). It
+  **must physically reside in the target window** — splitting always lands the
+  new pane in the source pane's window, so an out-of-window `--from` would birth
+  the new pane drifted from its own label. `td` rejects that with
+  `foreign_split_anchor` rather than silently creating drift.
 - `-h`/`-v` set split direction as before.
 
 **Initial pane of a new session/window.** `tmux new-session` and `new-window`
@@ -282,49 +291,55 @@ resolution tightening from the Collision contract above.
 
 Group teardown is the headline feature:
 
-- `td rm session proj` kills the tmux session **and** removes every `tb` mark
-  under `proj` (so no stale marks linger — analogous to `tb prune` but scoped
-  and proactive).
-- `td rm window proj/marketing` / `td rm pane proj/marketing/seo` do the same at
-  their level.
-- **Matching is path-segment-bounded, never string-prefix.** "under `proj`"
-  means the segment sequence `["proj", …]` — it matches `proj/marketing/seo` but
-  **not** `proj2/…` or a session literally named `project`. Same for window
-  culls (`proj/marketing` must not catch `proj/marketing2`). Implementation:
-  split the stored label on `/` and compare segment vectors, don't
-  `starts_with` on the raw string.
-- `td list` is the situational-awareness command: the current tree, each node
-  annotated with its codeword and (for panes) `kind` via `tb-core`.
+The blast radius must be **explicit, deterministic, and visible** even after a
+human has moved or mixed labelled objects. So cull is defined as a kill-*set*
+computed from labels, not as a physical `kill-session`/`kill-window` hammer.
 
-**Cascade guard — each verb destroys only its named level.** In tmux,
-`kill-pane` on a window's *last* pane destroys the window, and `kill-window` on a
-session's *last* window destroys the session. Letting `td rm pane` silently take
-a window (and maybe a session) with it would break the blast-radius contract and
-under-report the kill. So:
+**Kill-set computation (deterministic).** `td rm <kind> <path>`:
+
+1. **Snapshot** every object whose **label** is `<path>` itself or
+   segment-under it: the matching pane(s), window(s), and (for session) the
+   session. Matching is **path-segment-bounded, never string-prefix** — "under
+   `proj`" is the segment sequence `["proj", …]`, matching `proj/marketing/seo`
+   but **not** `proj2/…` or a session named `project`. Split the label on `/`
+   and compare segment vectors; never `starts_with` the raw string.
+2. **Collect stable ids**, dedupe (a drifted pane can be reached both by label
+   and by sitting inside a matched window — count it once).
+3. **Kill leaves-up**: panes first (`kill-pane` by `%N`), then any still-present
+   labelled windows, then the labelled session. tmux auto-collapses an emptied
+   window/session, so later kills may be no-ops — tolerate already-gone.
+
+Because the set is *by label*, a worker the human `move-window`/`join-pane`'d to
+another physical container is still found and killed; and because we kill by
+`%N` leaf-up, a `kill-session` never silently takes objects we didn't enumerate.
+
+**Foreign-labelled occupants — fail closed.** A killed container td owns (a
+labelled session/window) may *physically* hold a pane/window labelled under a
+**different** path (another fleet the human dragged in). Destroying it would be
+cross-fleet collateral. So:
+
+- If the kill would take any object labelled **outside** `<path>`, `td rm`
+  **refuses** with `foreign_occupants`, listing them — unless `--force`.
+- **Unlabelled** occupants inside the radius are *not* protected: they're scratch
+  in your declared container and are taken (and reported in `killed`). Only
+  foreign **labels** trip the guard.
+
+**Cascade guard — each verb destroys only its named level.** `kill-pane` on a
+window's last pane destroys the window (and a last window destroys the session).
+So:
 
 - **`td rm pane` refuses** if the pane is the only one in its **current physical
-  window** (checked post-move, not by label) — error `last_pane`, message: use
-  `td rm window`. 
+  window** (checked post-move) — `last_pane`, message: use `td rm window`.
 - **`td rm window` refuses** if it's the only window in its current physical
-  session — error `last_window`: use `td rm session`.
-- `td rm session` has no guard — the session is the outermost blast radius and is
-  *meant* to take everything under it (managed or not).
+  session — `last_window`: use `td rm session`.
+- `td rm session` has no last-level guard — the session is the outermost radius.
 
-This keeps each verb honest: `rm pane` kills exactly a pane, never a cascade.
-
-**Unmanaged children (human intervention).** Humans may split panes or open
-windows directly inside a labelled session. The model:
-
-- **A `td rm` at level X is `tmux kill-<X>` — it kills the whole tmux object at
-  that level, labelled descendants or not.** The session/window is the declared
-  *blast radius*; that's the point of group teardown. So `td rm session proj`
-  can take unmanaged children with it.
-- To make that non-surprising, **`td list` surfaces unmanaged children**: it
-  shows the labelled tree as the managed structure but annotates each window/
-  session with a count (and ids) of unlabelled panes/windows present. Nothing td
-  would destroy is invisible beforehand.
-- `td rm`'s JSON `killed` lists every pane id actually killed (managed or not),
-  so the teardown is auditable after the fact.
+**Visibility — `td list` surfaces everything that would die.** Beyond the
+labelled tree (each node annotated with codeword, `kind`, and `drifted`), each
+physical container reports its non-owned occupants split by type:
+`unmanaged_*` (unlabelled) and `foreign_*` (labelled under another path). Nothing
+a teardown could destroy is invisible beforehand, and `td rm`'s JSON `killed`
+lists every id actually killed for after-the-fact audit.
 
 ## Out of scope / deferred
 
@@ -342,11 +357,12 @@ step of planning, before any code or test depends on them.** The shapes below
 fix the *intent and field set*; exact names are settled then.
 
 - `add` → `{ "status": "added", "kind": "pane|window|session", "path": "proj/marketing/seo", "stable_id": "%23", "kind_detail": "shell|repl|…", "cmd": "…|null" }`
-- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged_windows": [ "@9" ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged_panes": [ "%30" ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl", "drifted": false } ] } ] } ] }` — typed `unmanaged_windows`/`unmanaged_panes` (no mixed-id field); `drifted` flags physical-parent ≠ label-parent.
-- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ] }` — `killed` includes unmanaged panes taken by the teardown.
+- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged_windows": [ "@9" ], "foreign_windows": [ {"id":"@8","path":"other/x"} ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged_panes": [ "%30" ], "foreign_panes": [ {"id":"%31","path":"other/foo/bar"} ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl", "drifted": false } ] } ] } ] }` — `unmanaged_*` are unlabelled occupants; `foreign_*` are occupants labelled under another path; `drifted` flags physical-parent ≠ label-parent.
+- `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ], "forced_foreign": [] }` — `killed` lists every id taken (incl. unlabelled occupants); `forced_foreign` lists foreign-labelled ids taken under `--force`.
 - error → `{ "error": "<machine_code>", "message": "<human>" }` with codes at
   least: `path_exists`, `ambiguous_path`, `path_not_found`, `bad_path`,
-  `parent_missing`, `last_pane`, `last_window`, `no_split_anchor`.
+  `parent_missing`, `last_pane`, `last_window`, `no_split_anchor`,
+  `foreign_split_anchor`, `foreign_occupants`.
 
 ## Testing approach
 
@@ -370,19 +386,29 @@ assert:
   drift / label authority);
 - `td rm pane` on a window's last pane fails `last_pane`; `td rm window` on a
   session's last window fails `last_window` (cascade guard);
-- with `main` killed, `td add pane` splits the lex-smallest labelled pane; with
-  no labelled pane, fails `no_split_anchor`;
+- with `main` killed, `td add pane` splits the smallest *numeric* labelled pane
+  (`/2` before `/10`); with no labelled pane, fails `no_split_anchor`;
+- `--from` outside the target window fails `foreign_split_anchor`;
 - auto-index allocation is monotonic: kill `/2` (with `/1,/3`) → next omitted
   name is `/4`, not `/2`;
+- joining a foreign-labelled pane (`other/foo/bar`) into `proj/marketing`, then
+  `td rm window proj/marketing`: refuses `foreign_occupants` listing it; `--force`
+  takes it and records it in `forced_foreign`; an *unlabelled* occupant is taken
+  without `--force`;
+- a drifted descendant living in another session is killed by `td rm session`
+  (label kill-set) and counted once, not double-killed (dedupe / leaves-up);
 - `@tb_ns` filtering works in `tb list`.
 
 Reuse the existing docker/tmux test harness pattern where practical.
 
 ## Open questions for review
 
+All resolved — spec is implementation-ready:
+
 1. ~~Pane auto-naming~~ — **Resolved:** initial pane `main`; omitted names
    auto-index `1,2,…` monotonically (no gap reuse). See Pane naming.
-2. Should `td add window` / `td add session` accept an optional `--cmd` for
-   their initial pane too, or is `--cmd` pane-only? (Spec currently says yes.)
-3. Source-graph determinism for the `tb-core` dep — pinned git rev (a),
-   submodule (b), or release checkout matrix (c). See Architecture.
+2. ~~`--cmd` on `add window`/`add session`~~ — **Resolved:** yes, priming the
+   initial pane is supported on all three `add` verbs.
+3. ~~`tb-core` dep mechanism~~ — **Resolved:** pinned git dep (with local
+   `[patch]` for dev); `td`/`tb` independent at runtime, `td` never shells out.
+   See Architecture.
