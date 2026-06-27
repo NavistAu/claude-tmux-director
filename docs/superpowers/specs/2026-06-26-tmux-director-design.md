@@ -91,9 +91,16 @@ Paths are globally unique across fleets (`proj/marketing/seo` vs
 `infra/net/seo`), so `tb` can target any pane by its path with no extra
 ceremony: `tb run proj/marketing/seo "..."`.
 
-Pane name (3rd segment): given explicitly if provided; otherwise auto-indexed
-(`proj/marketing/1`, `/2`, …). When a window is created its initial pane is
-auto-marked (e.g. `proj/marketing/main`) so the window is immediately drivable.
+**Pane naming (3rd segment).** Resolved (was OQ1):
+
+- A window's auto-adopted initial pane is always named **`main`**
+  (`proj/marketing/main`) — reserved, readable, distinct from explicit splits.
+- An omitted name on `td add pane` is **auto-indexed `1, 2, …`**, allocated
+  **monotonically**: next = (max numeric pane segment currently in that window)
+  + 1, scanning labels. Gaps from killed panes are **not reused** while any
+  numeric pane survives — so a freshly spawned worker never silently inherits a
+  path a stale handle/log referenced (kill `/2` with `/1,/3` present → next is
+  `/4`). `main` is not numbered; numeric panes start at `1`.
 
 Allowed path characters: each segment matches `[A-Za-z0-9_-]+`. `/` is the only
 separator; whitespace and shell metacharacters are rejected at `td add` time.
@@ -120,6 +127,27 @@ session/window name. It sets the label at create time and scans for it on every
   live tmux name only as annotation.
 - `td add window proj/marketing` finds session `proj` by the session whose `@td`
   label is `proj` — not by tmux's current name for it.
+
+**Topology drift — the label is authority, the path is nominal.** tmux lets a
+human `move-window` between sessions or `join-pane` between windows. After that, a
+pane labelled `proj/marketing/seo` may *physically* live under some other window,
+while the path still *reads* as containment. `td` resolves this by never
+inferring containment from the path:
+
+- **Addressing is per-object, by label, location-independent.** `td rm pane
+  proj/marketing/seo` finds the one pane carrying that label and kills it
+  wherever it now sits. `td rm window proj/marketing` finds the window labelled
+  `proj/marketing` (its `@td`) and kills it even if it's been moved to another
+  session.
+- **Culling is a by-label sweep, not a physical-tree walk.** `td rm session
+  proj` kills the session object labelled `proj` *and* sweeps every object whose
+  **label** is segment-under `proj/…`, by label lookup — so a worker the human
+  dragged elsewhere is still torn down. (This is why cull can't rely on tmux
+  containment.)
+- **`td list` reports the label hierarchy** (reconstructed from labels), with
+  each node's physical `stable_id` shown. When a node's *physical* parent ≠ its
+  *label* parent, it's annotated `drifted: true` — oversight without pretending
+  the tree is physically intact.
 
 **Create-time live-name collisions.** The live tmux session/window name is
 cosmetic (a status-bar convenience); identity is the `@td` label. `td` sets the
@@ -210,6 +238,10 @@ depend on focus:
 - Default target = the window's **`main`** pane (the labelled initial pane). So
   repeated `td add pane proj/marketing/<x>` deterministically fan out from
   `main` regardless of where the human is looking.
+- **If `main` is gone** (a human killed it), fall back deterministically to the
+  labelled pane in that window with the **lexicographically smallest path**
+  (focus-independent). If the window has *no* labelled pane left, fail with
+  `no_split_anchor` — the caller passes `--from` or recreates the window.
 - `--from <pane-path>` overrides the target (e.g. split a specific worker).
 - `-h`/`-v` set split direction as before.
 
@@ -223,7 +255,7 @@ leaving it unlabelled:
 - `td add window proj/marketing [--cmd …]` → creates the window and auto-marks
   its initial pane `proj/marketing/main`. `--cmd` runs there.
 - So after either command exactly one drivable, labelled pane exists — no orphan
-  shells. (Initial-pane name `main` vs `1` is an open question, below.)
+  shells. (Initial-pane name is `main` — see Pane naming.)
 
 ## Namespace (the `tb` change)
 
@@ -264,6 +296,22 @@ Group teardown is the headline feature:
 - `td list` is the situational-awareness command: the current tree, each node
   annotated with its codeword and (for panes) `kind` via `tb-core`.
 
+**Cascade guard — each verb destroys only its named level.** In tmux,
+`kill-pane` on a window's *last* pane destroys the window, and `kill-window` on a
+session's *last* window destroys the session. Letting `td rm pane` silently take
+a window (and maybe a session) with it would break the blast-radius contract and
+under-report the kill. So:
+
+- **`td rm pane` refuses** if the pane is the only one in its **current physical
+  window** (checked post-move, not by label) — error `last_pane`, message: use
+  `td rm window`. 
+- **`td rm window` refuses** if it's the only window in its current physical
+  session — error `last_window`: use `td rm session`.
+- `td rm session` has no guard — the session is the outermost blast radius and is
+  *meant* to take everything under it (managed or not).
+
+This keeps each verb honest: `rm pane` kills exactly a pane, never a cascade.
+
 **Unmanaged children (human intervention).** Humans may split panes or open
 windows directly inside a labelled session. The model:
 
@@ -294,11 +342,11 @@ step of planning, before any code or test depends on them.** The shapes below
 fix the *intent and field set*; exact names are settled then.
 
 - `add` → `{ "status": "added", "kind": "pane|window|session", "path": "proj/marketing/seo", "stable_id": "%23", "kind_detail": "shell|repl|…", "cmd": "…|null" }`
-- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged": [ "@9" ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged": [ "%30" ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl" } ] } ] } ] }` — `unmanaged` lists unlabelled children present at each level.
+- `list` → `{ "sessions": [ { "path": "proj", "stable_id": "$3", "live_name": "proj", "unmanaged_windows": [ "@9" ], "windows": [ { "path": "proj/marketing", "stable_id": "@7", "unmanaged_panes": [ "%30" ], "panes": [ { "path": "proj/marketing/seo", "stable_id": "%23", "kind": "repl", "drifted": false } ] } ] } ] }` — typed `unmanaged_windows`/`unmanaged_panes` (no mixed-id field); `drifted` flags physical-parent ≠ label-parent.
 - `rm` → `{ "status": "removed", "kind": "session", "path": "proj", "killed": [ "%23", "%24" ], "unmarked": [ "proj/marketing/seo", … ] }` — `killed` includes unmanaged panes taken by the teardown.
 - error → `{ "error": "<machine_code>", "message": "<human>" }` with codes at
   least: `path_exists`, `ambiguous_path`, `path_not_found`, `bad_path`,
-  `parent_missing`.
+  `parent_missing`, `last_pane`, `last_window`, `no_split_anchor`.
 
 ## Testing approach
 
@@ -317,14 +365,23 @@ assert:
   already exists (live-name collision → label is source of truth);
 - a `--cmd` pane survives the command exiting (pane drops to a drivable shell);
 - `td list` reports a human-added unmanaged pane under its window;
+- after `move-window`/`join-pane`, addressing still works by label, cull sweeps
+  the relocated object by label, and `td list` marks it `drifted` (topology
+  drift / label authority);
+- `td rm pane` on a window's last pane fails `last_pane`; `td rm window` on a
+  session's last window fails `last_window` (cascade guard);
+- with `main` killed, `td add pane` splits the lex-smallest labelled pane; with
+  no labelled pane, fails `no_split_anchor`;
+- auto-index allocation is monotonic: kill `/2` (with `/1,/3`) → next omitted
+  name is `/4`, not `/2`;
 - `@tb_ns` filtering works in `tb list`.
 
 Reuse the existing docker/tmux test harness pattern where practical.
 
 ## Open questions for review
 
-1. Pane auto-naming scheme when the 3rd segment is omitted — `/1,/2,…` vs a
-   word, and what the window's initial pane is called (`/main` vs `/1`).
+1. ~~Pane auto-naming~~ — **Resolved:** initial pane `main`; omitted names
+   auto-index `1,2,…` monotonically (no gap reuse). See Pane naming.
 2. Should `td add window` / `td add session` accept an optional `--cmd` for
    their initial pane too, or is `--cmd` pane-only? (Spec currently says yes.)
 3. Source-graph determinism for the `tb-core` dep — pinned git rev (a),
