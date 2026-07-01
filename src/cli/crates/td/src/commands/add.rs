@@ -60,6 +60,7 @@ pub fn run(what: AddWhat, _plain: bool) {
             let anchor = match &from {
                 Some(f) => {
                     let fp = Path::parse(f).unwrap_or_else(|e| err("bad_path", e));
+                    if fp.kind() != Kind::Pane { die("bad_path", &format!("--from {fp} must be a pane path (3 segments)")); }
                     let pane = find_pane(&topo, &fp).unwrap_or_else(|| die("path_not_found", &format!("--from {fp} not found")));
                     if topo.panes[&pane].window_id != wid {
                         die("foreign_split_anchor", &format!("--from {fp} is not in window {window}"));

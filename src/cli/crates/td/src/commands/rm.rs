@@ -16,11 +16,19 @@ pub fn run(what: RmWhat, _plain: bool) {
 
     let topo = snapshot::capture().unwrap_or_else(|e| die("tmux", &e.to_string()));
 
-    if matches_obj(&topo, &target).is_none() { die("path_not_found", &format!("{target} not found")); }
+    let plan = plan_cull(&topo, &target);
+
+    // Existence: a pane target must resolve to an exact pane; a session/window
+    // target is "found" if its by-label sweep hits anything — so an orphaned
+    // subtree (root object gone, live descendants remain) is still cullable,
+    // matching the label-sweep cull semantics and `td list`'s orphan visibility.
+    let found = match expect {
+        Kind::Pane => find_pane(&topo, &target).is_some(),
+        _ => !(plan.panes.is_empty() && plan.windows.is_empty() && plan.sessions.is_empty()),
+    };
+    if !found { die("path_not_found", &format!("{target} not found")); }
 
     cascade_guard(&topo, &target, kind_word);
-
-    let plan = plan_cull(&topo, &target);
 
     // Fail closed if the teardown set contains a duplicate owned label — corruption
     // that `td add`'s preflight prevents but a hand `tb mark`/drift could create.
@@ -73,15 +81,6 @@ fn cascade_guard(topo: &Topology, target: &Path, kind_word: &str) {
     }
 }
 
-fn matches_obj(t: &Topology, p: &Path) -> Option<String> {
-    match p.kind() { Kind::Session => find_session(t,p), Kind::Window => find_window(t,p), Kind::Pane => find_pane(t,p) }
-}
-fn find_session(t: &Topology, p: &Path) -> Option<String> {
-    let mut it = t.sessions.values().filter(|s| s.label.as_ref() == Some(p));
-    let first = it.next()?;
-    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple sessions")); }
-    Some(first.id.clone())
-}
 fn find_window(t: &Topology, p: &Path) -> Option<String> {
     let mut it = t.windows.values().filter(|w| w.label.as_ref() == Some(p));
     let first = it.next()?;
