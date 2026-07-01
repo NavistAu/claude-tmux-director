@@ -21,7 +21,7 @@ use serde::Serialize;
 
 #[derive(Serialize)] pub struct PaneOut { pub path: String, pub stable_id: String, pub kind: String, pub drifted: bool }
 #[derive(Serialize)] pub struct WindowOut {
-    pub path: String, pub stable_id: String,
+    pub path: String, pub stable_id: String, pub drifted: bool,
     pub unmanaged_panes: Vec<String>, pub foreign_panes: Vec<ForeignRef>, pub panes: Vec<PaneOut>,
 }
 #[derive(Serialize)] pub struct SessionOut {

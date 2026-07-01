@@ -21,6 +21,8 @@ pub fn run(what: AddWhat, _plain: bool) {
             let sid = tx::new_session(&live, &cwd).unwrap_or_else(|e| err("tmux", e));
             tx::set_session_label(&sid, &path.to_string()).ok();
             let wid = first_window(&sid).unwrap_or_else(|| err("tmux", "no window in new session"));
+            // Fix 4: set live name of the initial window to "main"
+            tx::rename_window(&wid, "main").ok();
             tx::set_window_label(&wid, &format!("{path}/main")).ok();
             let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &format!("{path}/main/main"), path.session()).ok();
@@ -33,7 +35,9 @@ pub fn run(what: AddWhat, _plain: bool) {
             if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
             let session = Path::parse(path.session()).unwrap();
             let sid = find_session(&topo, &session).unwrap_or_else(|| die("parent_missing", &format!("session {session} not found")));
-            let wid = tx::new_window(&sid, &cwd).unwrap_or_else(|e| err("tmux", e));
+            // Fix 4: pass last segment as live window name
+            let window_name = path.segments().last().unwrap();
+            let wid = tx::new_window(&sid, window_name, &cwd).unwrap_or_else(|e| err("tmux", e));
             tx::set_window_label(&wid, &path.to_string()).ok();
             let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &format!("{path}/main"), path.session()).ok();
@@ -44,17 +48,21 @@ pub fn run(what: AddWhat, _plain: bool) {
             let path = parse_or_autoname(&topo, &path);
             if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
             let window = Path::parse(&path.segments()[..2].join("/")).unwrap();
+            // Fix 2: resolve the window id up-front (applies to both --from and default paths)
+            let wid = find_window(&topo, &window)
+                .unwrap_or_else(|| die("parent_missing", &format!("window {window} not found")));
             let anchor = match &from {
                 Some(f) => {
                     let fp = Path::parse(f).unwrap_or_else(|e| err("bad_path", e));
                     let pane = find_pane(&topo, &fp).unwrap_or_else(|| die("path_not_found", &format!("--from {fp} not found")));
-                    let wid = find_window(&topo, &window).unwrap_or_else(|| die("parent_missing", &format!("window {window} not found")));
                     if topo.panes[&pane].window_id != wid {
                         die("foreign_split_anchor", &format!("--from {fp} is not in window {window}"));
                     }
                     pane
                 }
-                None => split_anchor(&topo, &window).unwrap_or_else(|| die("no_split_anchor", &format!("no labelled pane in {window}; pass --from"))),
+                // Fix 2: pass wid so only physically-in-window panes are considered
+                None => split_anchor(&topo, &wid, &window)
+                    .unwrap_or_else(|| die("no_split_anchor", &format!("no labelled pane in {window}; pass --from"))),
             };
             let pid = tx::split_pane(&anchor, horiz && !vert, &cwd).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &path.to_string(), path.session()).ok();
@@ -83,10 +91,13 @@ fn parse_or_autoname(topo: &snapshot::Topology, raw: &str) -> Path {
     }
 }
 
-fn exists(t: &snapshot::Topology, p: &Path) -> bool { matches_obj(t, p).is_some() }
-fn matches_obj(t: &snapshot::Topology, p: &Path) -> Option<String> {
-    match p.kind() { Kind::Session => find_session(t,p), Kind::Window => find_window(t,p), Kind::Pane => find_pane(t,p) }
+// Fix 3: exists checks across ALL object kinds by exact label equality.
+fn exists(t: &snapshot::Topology, p: &Path) -> bool {
+    t.sessions.values().any(|s| s.label.as_ref() == Some(p))
+        || t.windows.values().any(|w| w.label.as_ref() == Some(p))
+        || t.panes.values().any(|x| x.label.as_ref() == Some(p))
 }
+
 fn find_session(t: &snapshot::Topology, p: &Path) -> Option<String> {
     t.sessions.values().find(|s| s.label.as_ref() == Some(p)).map(|s| s.id.clone())
 }

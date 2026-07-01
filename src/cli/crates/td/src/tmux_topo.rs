@@ -43,8 +43,9 @@ pub fn new_session(live_name: &str, cwd: &str) -> Result<String> {
     Ok(out.trim().to_string())
 }
 /// Create a window in a session (`$id` or live name target); returns `@id`.
-pub fn new_window(session_target: &str, cwd: &str) -> Result<String> {
-    let out = tmux(&["new-window", "-d", "-t", session_target, "-c", cwd, "-P", "-F", "#{window_id}"])?;
+/// `name` sets the window's live name (`-n`).
+pub fn new_window(session_target: &str, name: &str, cwd: &str) -> Result<String> {
+    let out = tmux(&["new-window", "-d", "-t", session_target, "-n", name, "-c", cwd, "-P", "-F", "#{window_id}"])?;
     Ok(out.trim().to_string())
 }
 /// Split a pane (`%id` target); returns the new pane `%id`. `horiz` → `-h`.
@@ -79,6 +80,7 @@ pub fn first_pane_of(window_id: &str) -> Result<String> {
     out.lines().next().map(|s| s.to_string()).ok_or_else(|| TmuxError::Failed("no pane in new window".into()))
 }
 pub fn rename_session(id: &str, new_name: &str) -> Result<()> { tmux(&["rename-session", "-t", id, new_name]).map(|_| ()) }
+pub fn rename_window(id: &str, name: &str) -> Result<()> { tmux(&["rename-window", "-t", id, name]).map(|_| ()) }
 pub fn session_name_exists(name: &str) -> bool {
     tmux(&["has-session", "-t", format!("={}", name).as_str()]).is_ok()
 }
