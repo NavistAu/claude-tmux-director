@@ -37,9 +37,14 @@ pub fn run(what: AddWhat, _plain: bool) {
             preflight_absent(&topo, &[path.to_string(), format!("{path}/main")]);
             let session = Path::parse(path.session()).unwrap();
             let sid = find_session(&topo, &session).unwrap_or_else(|| die("parent_missing", &format!("session {session} not found")));
-            // Fix 4: pass last segment as live window name
-            let window_name = path.segments().last().unwrap();
-            let wid = tx::new_window(&sid, window_name, &cwd, cmd.as_deref()).unwrap_or_else(|e| err("tmux", e));
+            // Live window name = last path segment, suffixed on collision within the
+            // session (tmux allows dup window names; identity stays @td_w = path).
+            let base = path.segments().last().unwrap().clone();
+            let existing = tx::window_names(&sid);
+            let mut window_name = base.clone();
+            let mut wn = 2;
+            while existing.contains(&window_name) { window_name = format!("{base}-{wn}"); wn += 1; }
+            let wid = tx::new_window(&sid, &window_name, &cwd, cmd.as_deref()).unwrap_or_else(|e| err("tmux", e));
             tx::set_window_label(&wid, &path.to_string()).ok();
             let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &format!("{path}/main"), path.session()).ok();

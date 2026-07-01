@@ -2,7 +2,7 @@
 //! All cull planning is a pure function over this — no live re-queries.
 
 use crate::path::Path;
-use crate::tmux_topo::{get_scoped_option, tmux, Result};
+use crate::tmux_topo::{get_scoped_option, tmux, Result, TmuxError};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +46,14 @@ pub fn capture() -> Result<Topology> {
     let mut topo = Topology::default();
 
     // Sessions: read id + live_name from list-sessions; label via session-scoped option.
-    for line in tmux(&["list-sessions", "-F", "#{session_id}|#{session_name}"])?.lines() {
+    // A cold tmux (no server yet) is an EMPTY topology, not an error — otherwise the
+    // very first `td add session` on a fresh machine would fail with `tmux`.
+    let sessions_raw = match tmux(&["list-sessions", "-F", "#{session_id}|#{session_name}"]) {
+        Ok(s) => s,
+        Err(TmuxError::NotRunning) => return Ok(topo),
+        Err(e) => return Err(e),
+    };
+    for line in sessions_raw.lines() {
         let p: Vec<&str> = line.splitn(2, '|').collect();
         if p.len() < 2 { continue; }
         let sid = p[0].to_string();

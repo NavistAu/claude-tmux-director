@@ -22,6 +22,19 @@ pub fn run(what: RmWhat, _plain: bool) {
 
     let plan = plan_cull(&topo, &target);
 
+    // Fail closed if the teardown set contains a duplicate owned label — corruption
+    // that `td add`'s preflight prevents but a hand `tb mark`/drift could create.
+    // Surface it rather than silently sweeping both objects (spec: fail closed on
+    // ambiguity).
+    {
+        let mut seen = std::collections::HashSet::new();
+        for p in &plan.unmarked {
+            if !seen.insert(p.as_str()) {
+                die("ambiguous_path", &format!("label {p} is on multiple objects in the teardown set"));
+            }
+        }
+    }
+
     if !plan.foreign.is_empty() && !force {
         let list: Vec<String> = plan.foreign.iter().map(|f| format!("{} ({})", f.id, f.path)).collect();
         die("foreign_occupants", &format!("would destroy foreign-labelled objects: {}; pass --force", list.join(", ")));

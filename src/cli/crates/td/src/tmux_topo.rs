@@ -117,6 +117,12 @@ pub fn set_pane_label(id: &str, path: &str, ns: &str) -> Result<()> {
     tmux(&["set-option", "-p", "-t", id, "@tb_ns", ns])?;
     Ok(())
 }
+/// Live names of all windows in a session (`$id` or name target). Empty on error.
+pub fn window_names(session_target: &str) -> Vec<String> {
+    tmux(&["list-windows", "-t", session_target, "-F", "#{window_name}"])
+        .map(|s| s.lines().map(|l| l.to_string()).collect())
+        .unwrap_or_default()
+}
 /// First pane id of a window (`@id` target).
 pub fn first_pane_of(window_id: &str) -> Result<String> {
     let out = tmux(&["list-panes", "-t", window_id, "-F", "#{pane_id}"])?;
