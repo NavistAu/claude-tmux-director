@@ -30,6 +30,9 @@ pub fn build(topo: &Topology, filter: Option<&Path>) -> ListResponse {
             windows.sort_by(|a, b| a.path.cmp(&b.path));
 
             // Physical non-owned occupants of the session.
+            // owned: parsed label under this session → already listed above
+            // foreign: raw_label present but not owned (covers unparseable and parsed-not-under)
+            // unmanaged: raw_label absent
             let mut foreign_windows = vec![];
             let mut unmanaged_windows = vec![];
             for wid in &s.window_ids {
@@ -37,7 +40,13 @@ pub fn build(topo: &Topology, filter: Option<&Path>) -> ListResponse {
                 match &w.label {
                     Some(wl) if wl.is_under_or_eq(sl) => {} // owned, already listed
                     Some(wl) => foreign_windows.push(ForeignRef { id: w.id.clone(), path: wl.to_string() }),
-                    None => unmanaged_windows.push(w.id.clone()),
+                    None => {
+                        if let Some(raw) = &w.raw_label {
+                            foreign_windows.push(ForeignRef { id: w.id.clone(), path: raw.clone() });
+                        } else {
+                            unmanaged_windows.push(w.id.clone());
+                        }
+                    }
                 }
             }
 
@@ -79,6 +88,9 @@ fn window_out(topo: &Topology, w: &WindowNode, wlabel: &Path, filter: Option<&Pa
     panes.sort_by(|a, b| a.path.cmp(&b.path));
 
     // Physical non-owned occupants of the window.
+    // owned: parsed label under this window → already listed above
+    // foreign: raw_label present but not owned (covers unparseable and parsed-not-under)
+    // unmanaged: raw_label absent
     let mut foreign_panes = vec![];
     let mut unmanaged_panes = vec![];
     for pid in &w.pane_ids {
@@ -86,7 +98,13 @@ fn window_out(topo: &Topology, w: &WindowNode, wlabel: &Path, filter: Option<&Pa
         match &p.label {
             Some(pl) if pl.is_under_or_eq(wlabel) => {} // owned, already listed
             Some(pl) => foreign_panes.push(ForeignRef { id: p.id.clone(), path: pl.to_string() }),
-            None => unmanaged_panes.push(p.id.clone()),
+            None => {
+                if let Some(raw) = &p.raw_label {
+                    foreign_panes.push(ForeignRef { id: p.id.clone(), path: raw.clone() });
+                } else {
+                    unmanaged_panes.push(p.id.clone());
+                }
+            }
         }
     }
 
@@ -131,12 +149,28 @@ mod tests {
     use super::*;
     use crate::snapshot::*;
 
+    fn mk_session(id: &str, name: &str, label: Option<&str>, window_ids: Vec<String>) -> SessionNode {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.and_then(|l| Path::parse(l).ok());
+        SessionNode { id: id.into(), live_name: name.into(), raw_label, label: parsed, window_ids }
+    }
+    fn mk_window(id: &str, sid: &str, label: Option<&str>, pane_ids: Vec<String>) -> WindowNode {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.and_then(|l| Path::parse(l).ok());
+        WindowNode { id: id.into(), session_id: sid.into(), raw_label, label: parsed, pane_ids }
+    }
+    fn mk_pane(id: &str, wid: &str, label: Option<&str>) -> PaneNode {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.and_then(|l| Path::parse(l).ok());
+        PaneNode { id: id.into(), window_id: wid.into(), kind: "bash".into(), raw_label, label: parsed }
+    }
+
     fn drifted_fixture() -> Topology {
         let mut t = Topology::default();
-        t.sessions.insert("$1".into(), SessionNode { id:"$1".into(), live_name:"proj".into(), label:Path::parse("proj").ok(), window_ids:vec!["@1".into()] });
-        t.windows.insert("@1".into(), WindowNode { id:"@1".into(), session_id:"$1".into(), label:Path::parse("proj/win").ok(), pane_ids:vec!["%1".into(),"%2".into()] });
-        t.panes.insert("%1".into(), PaneNode { id:"%1".into(), window_id:"@1".into(), kind:"bash".into(), label:Path::parse("proj/win/main").ok() });
-        t.panes.insert("%2".into(), PaneNode { id:"%2".into(), window_id:"@1".into(), kind:"bash".into(), label:Path::parse("proj/win/seo").ok() });
+        t.sessions.insert("$1".into(), mk_session("$1", "proj", Some("proj"), vec!["@1".into()]));
+        t.windows.insert("@1".into(), mk_window("@1", "$1", Some("proj/win"), vec!["%1".into(), "%2".into()]));
+        t.panes.insert("%1".into(), mk_pane("%1", "@1", Some("proj/win/main")));
+        t.panes.insert("%2".into(), mk_pane("%2", "@1", Some("proj/win/seo")));
         t
     }
 
@@ -154,6 +188,7 @@ mod tests {
     fn flags_foreign_pane_and_drift() {
         let mut t = drifted_fixture();
         t.panes.get_mut("%2").unwrap().label = Path::parse("other/foo/bar").ok();
+        t.panes.get_mut("%2").unwrap().raw_label = Some("other/foo/bar".into());
         let r = build(&t, None);
         let w = &r.sessions[0].windows[0];
         assert_eq!(w.panes.len(), 1);
@@ -164,7 +199,7 @@ mod tests {
     #[test]
     fn scoped_filter_limits_to_subtree() {
         let mut t = drifted_fixture();
-        t.sessions.insert("$2".into(), SessionNode { id:"$2".into(), live_name:"other".into(), label:Path::parse("other").ok(), window_ids:vec![] });
+        t.sessions.insert("$2".into(), mk_session("$2", "other", Some("other"), vec![]));
         let r = build(&t, Some(&Path::parse("proj").unwrap()));
         assert_eq!(r.sessions.len(), 1);
         assert_eq!(r.sessions[0].path, "proj");
@@ -175,18 +210,9 @@ mod tests {
     #[test]
     fn scoped_window_filter_shows_ancestor_session() {
         let mut t = Topology::default();
-        t.sessions.insert("$1".into(), SessionNode {
-            id:"$1".into(), live_name:"proj".into(), label:Path::parse("proj").ok(),
-            window_ids:vec!["@1".into(),"@2".into()],
-        });
-        t.windows.insert("@1".into(), WindowNode {
-            id:"@1".into(), session_id:"$1".into(), label:Path::parse("proj/a").ok(),
-            pane_ids:vec![],
-        });
-        t.windows.insert("@2".into(), WindowNode {
-            id:"@2".into(), session_id:"$1".into(), label:Path::parse("proj/b").ok(),
-            pane_ids:vec![],
-        });
+        t.sessions.insert("$1".into(), mk_session("$1", "proj", Some("proj"), vec!["@1".into(), "@2".into()]));
+        t.windows.insert("@1".into(), mk_window("@1", "$1", Some("proj/a"), vec![]));
+        t.windows.insert("@2".into(), mk_window("@2", "$1", Some("proj/b"), vec![]));
         let r = build(&t, Some(&Path::parse("proj/a").unwrap()));
         assert_eq!(r.sessions.len(), 1, "ancestor session must appear");
         assert_eq!(r.sessions[0].path, "proj");
@@ -200,20 +226,11 @@ mod tests {
     fn drifted_window_listed_under_label_session_not_dropped() {
         let mut t = Topology::default();
         // Label session "$1" (proj) — no physical windows
-        t.sessions.insert("$1".into(), SessionNode {
-            id:"$1".into(), live_name:"proj".into(), label:Path::parse("proj").ok(),
-            window_ids:vec![],  // the window drifted out physically
-        });
+        t.sessions.insert("$1".into(), mk_session("$1", "proj", Some("proj"), vec![]));
         // Physical home of the drifted window is "$other"
-        t.sessions.insert("$other".into(), SessionNode {
-            id:"$other".into(), live_name:"other".into(), label:Path::parse("other").ok(),
-            window_ids:vec!["@1".into()],
-        });
+        t.sessions.insert("$other".into(), mk_session("$other", "other", Some("other"), vec!["@1".into()]));
         // Window labelled proj/win but physically in $other
-        t.windows.insert("@1".into(), WindowNode {
-            id:"@1".into(), session_id:"$other".into(), label:Path::parse("proj/win").ok(),
-            pane_ids:vec![],
-        });
+        t.windows.insert("@1".into(), mk_window("@1", "$other", Some("proj/win"), vec![]));
         let r = build(&t, None);
         // proj session should list proj/win as an owned (drifted) window
         let proj_sess = r.sessions.iter().find(|s| s.path == "proj").expect("proj session missing");
@@ -224,5 +241,24 @@ mod tests {
         let other_sess = r.sessions.iter().find(|s| s.path == "other").expect("other session missing");
         assert_eq!(other_sess.windows.len(), 0, "proj/win must not appear as owned under other");
         assert_eq!(other_sess.foreign_windows.len(), 1, "proj/win should appear as foreign");
+    }
+
+    /// Fix 1: a pane with an unparseable raw mark must appear as foreign in window_out,
+    /// not unmanaged.
+    #[test]
+    fn unparseable_pane_mark_surfaces_as_foreign_in_list() {
+        let mut t = drifted_fixture();
+        // Replace %2 with one that has a raw but unparseable mark
+        t.panes.insert("%2".into(), PaneNode {
+            id: "%2".into(), window_id: "@1".into(), kind: "bash".into(),
+            raw_label: Some("my.server".into()),
+            label: None,
+        });
+        let r = build(&t, None);
+        let w = &r.sessions[0].windows[0];
+        assert_eq!(w.panes.len(), 1, "only owned pane should be listed");
+        assert_eq!(w.foreign_panes.len(), 1, "unparseable-marked pane must be foreign");
+        assert_eq!(w.foreign_panes[0].path, "my.server");
+        assert!(w.unmanaged_panes.is_empty(), "must not be unmanaged");
     }
 }

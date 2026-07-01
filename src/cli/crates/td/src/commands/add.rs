@@ -99,13 +99,22 @@ fn exists(t: &snapshot::Topology, p: &Path) -> bool {
 }
 
 fn find_session(t: &snapshot::Topology, p: &Path) -> Option<String> {
-    t.sessions.values().find(|s| s.label.as_ref() == Some(p)).map(|s| s.id.clone())
+    let mut it = t.sessions.values().filter(|s| s.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple sessions")); }
+    Some(first.id.clone())
 }
 fn find_window(t: &snapshot::Topology, p: &Path) -> Option<String> {
-    t.windows.values().find(|w| w.label.as_ref() == Some(p)).map(|w| w.id.clone())
+    let mut it = t.windows.values().filter(|w| w.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple windows")); }
+    Some(first.id.clone())
 }
 fn find_pane(t: &snapshot::Topology, p: &Path) -> Option<String> {
-    t.panes.values().find(|x| x.label.as_ref() == Some(p)).map(|x| x.id.clone())
+    let mut it = t.panes.values().filter(|x| x.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple panes")); }
+    Some(first.id.clone())
 }
 fn first_window(sid: &str) -> Option<String> {
     tx::tmux(&["list-windows", "-t", sid, "-F", "#{window_id}"]).ok()

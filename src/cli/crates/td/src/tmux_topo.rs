@@ -20,9 +20,8 @@ pub type Result<T> = std::result::Result<T, TmuxError>;
 /// of the user's default server. This env var must never be set in production.
 pub fn tmux(args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("tmux");
-    if let Ok(sock) = std::env::var("TD_TMUX_SOCKET") {
-        if !sock.is_empty() { cmd.arg("-L").arg(sock); }
-    }
+    if let Ok(sock) = std::env::var("TD_TMUX_SOCKET")
+        && !sock.is_empty() { cmd.arg("-L").arg(sock); }
     cmd.args(args);
     let out = cmd.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { TmuxError::NotRunning } else { TmuxError::Io(e) }
@@ -58,8 +57,31 @@ pub fn kill_pane(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-pane", "-t",
 pub fn kill_window(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-window", "-t", id])) }
 pub fn kill_session(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-session", "-t", id])) }
 
+/// Tolerate only "object not found / already gone" errors from a kill command.
+/// All other failures (permission denied, unexpected output, etc.) propagate.
 fn ignore_gone(r: Result<String>) -> Result<()> {
-    match r { Ok(_) => Ok(()), Err(TmuxError::Failed(_)) => Ok(()), Err(e) => Err(e) }
+    match r {
+        Ok(_) => Ok(()),
+        Err(TmuxError::Failed(msg))
+            if msg.contains("can't find") || msg.contains("not found") || msg.contains("no such") => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read a user option at EXACTLY one scope (no tmux option inheritance).
+/// `scope` is `"-p"` (pane), `"-w"` (window), or `""` (session default).
+/// Returns `None` if the option is unset or empty at that exact scope.
+pub fn get_scoped_option(scope: &str, id: &str, key: &str) -> Option<String> {
+    let mut args = vec!["show-options"];
+    if !scope.is_empty() { args.push(scope); }
+    args.extend(["-q", "-v", "-t", id, key]);
+    match tmux(&args) {
+        Ok(v) => {
+            let t = v.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }
+        Err(_) => None,
+    }
 }
 
 /// Set the label option on a window or session.

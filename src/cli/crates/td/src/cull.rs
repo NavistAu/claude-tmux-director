@@ -55,20 +55,41 @@ pub fn plan_cull(topo: &Topology, target: &Path) -> CullPlan {
         }
     }
 
-    // Classify every casualty.
+    // Classify every casualty using both label (parsed) and raw_label (presence indicator).
+    // - owned (unmarked): parsed label is under target
+    // - foreign: raw_label is present but label is either None or not under target
+    // - unmanaged: raw_label is None (no mark at all)
     let mut plan = CullPlan::default();
-    let classify = |id: &str, label: &Option<Path>, plan: &mut CullPlan| match label {
-        Some(l) if l.is_under_or_eq(target) => plan.unmarked.push(l.to_string()),
-        Some(l) => plan.foreign.push(ForeignCasualty { id: id.into(), path: l.to_string() }),
-        None => plan.unmanaged.push(id.into()),
+    let classify = |id: &str, label: &Option<Path>, raw_label: &Option<String>, plan: &mut CullPlan| {
+        match label {
+            Some(l) if l.is_under_or_eq(target) => plan.unmarked.push(l.to_string()),
+            Some(l) => plan.foreign.push(ForeignCasualty { id: id.into(), path: l.to_string() }),
+            None => {
+                if let Some(raw) = raw_label {
+                    // present mark, not parseable as a td path → treat as foreign
+                    plan.foreign.push(ForeignCasualty { id: id.into(), path: raw.clone() });
+                } else {
+                    plan.unmanaged.push(id.into());
+                }
+            }
+        }
     };
 
     let pane_ids: Vec<String> = dead_panes.iter().cloned().collect();      // BTreeSet → sorted, deterministic
     let window_ids: Vec<String> = dead_windows.iter().cloned().collect();
     let session_ids: Vec<String> = dead_sessions.iter().cloned().collect();
-    for id in &pane_ids { classify(id, &topo.panes[id].label, &mut plan); }
-    for id in &window_ids { let l = topo.windows[id].label.clone(); classify(id, &l, &mut plan); }
-    for id in &session_ids { let l = topo.sessions[id].label.clone(); classify(id, &l, &mut plan); }
+    for id in &pane_ids {
+        let p = &topo.panes[id];
+        classify(id, &p.label, &p.raw_label, &mut plan);
+    }
+    for id in &window_ids {
+        let w = &topo.windows[id];
+        classify(id, &w.label, &w.raw_label, &mut plan);
+    }
+    for id in &session_ids {
+        let s = &topo.sessions[id];
+        classify(id, &s.label, &s.raw_label, &mut plan);
+    }
     plan.panes = pane_ids;
     plan.windows = window_ids;
     plan.sessions = session_ids;
@@ -81,22 +102,38 @@ mod tests {
     use crate::snapshot::*;
 
     fn sess(topo: &mut Topology, id: &str, name: &str, label: Option<&str>) {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.map(|l| Path::parse(l).unwrap());
         topo.sessions.insert(id.into(), SessionNode {
             id: id.into(), live_name: name.into(),
-            label: label.map(|l| Path::parse(l).unwrap()), window_ids: vec![],
+            raw_label, label: parsed, window_ids: vec![],
         });
     }
     fn win(topo: &mut Topology, id: &str, sid: &str, label: Option<&str>) {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.map(|l| Path::parse(l).unwrap());
         topo.windows.insert(id.into(), WindowNode {
             id: id.into(), session_id: sid.into(),
-            label: label.map(|l| Path::parse(l).unwrap()), pane_ids: vec![],
+            raw_label, label: parsed, pane_ids: vec![],
         });
         topo.sessions.get_mut(sid).unwrap().window_ids.push(id.into());
     }
     fn pane(topo: &mut Topology, id: &str, wid: &str, label: Option<&str>) {
+        let raw_label = label.map(|l| l.to_string());
+        let parsed = label.map(|l| Path::parse(l).unwrap());
         topo.panes.insert(id.into(), PaneNode {
             id: id.into(), window_id: wid.into(), kind: "bash".into(),
-            label: label.map(|l| Path::parse(l).unwrap()),
+            raw_label, label: parsed,
+        });
+        topo.windows.get_mut(wid).unwrap().pane_ids.push(id.into());
+    }
+
+    /// Insert a pane with an unparseable raw_label (foreign-but-not-td-path).
+    fn pane_raw(topo: &mut Topology, id: &str, wid: &str, raw: &str) {
+        topo.panes.insert(id.into(), PaneNode {
+            id: id.into(), window_id: wid.into(), kind: "bash".into(),
+            raw_label: Some(raw.to_string()),
+            label: None, // "my.server" won't parse as a td path
         });
         topo.windows.get_mut(wid).unwrap().pane_ids.push(id.into());
     }
@@ -160,12 +197,39 @@ mod tests {
     fn unlabelled_host_emptied_is_unmanaged_not_foreign() {
         let mut t = fixture();
         t.windows.get_mut("@9").unwrap().label = None;
+        t.windows.get_mut("@9").unwrap().raw_label = None;
         t.sessions.get_mut("$9").unwrap().label = None;
+        t.sessions.get_mut("$9").unwrap().raw_label = None;
         t.panes.get_mut("%2").unwrap().window_id = "@9".into();
         t.windows.get_mut("@1").unwrap().pane_ids.retain(|p| p != "%2");
         t.windows.get_mut("@9").unwrap().pane_ids = vec!["%2".into()];
         let plan = plan_cull(&t, &Path::parse("proj").unwrap());
         assert!(plan.foreign.is_empty(), "unlabelled host is not foreign");
         assert!(plan.unmanaged.contains(&"@9".to_string()));
+    }
+
+    /// Fix 1d: a pane with an unparseable raw_label (e.g. "my.server") that is
+    /// physically inside a target window must appear in plan.foreign, not plan.unmanaged.
+    #[test]
+    fn unparseable_label_inside_killed_window_is_foreign() {
+        let mut t = Topology::default();
+        sess(&mut t, "$1", "proj", Some("proj"));
+        win(&mut t, "@1", "$1", Some("proj/win"));
+        pane(&mut t, "%1", "@1", Some("proj/win/main"));
+        // %2 has a raw mark "my.server" which does not parse as a td path
+        pane_raw(&mut t, "%2", "@1", "my.server");
+
+        let plan = plan_cull(&t, &Path::parse("proj/win").unwrap());
+        // %2 is inside the killed window, so it must be a casualty
+        assert!(plan.panes.contains(&"%2".to_string()), "unparseable-labelled pane must be in kill list");
+        // It has a raw_label but no parsed label → foreign, not unmanaged
+        assert!(
+            plan.foreign.iter().any(|f| f.id == "%2" && f.path == "my.server"),
+            "pane with unparseable mark must appear in foreign, got: {:?}", plan.foreign
+        );
+        assert!(
+            !plan.unmanaged.contains(&"%2".to_string()),
+            "pane with mark must NOT be in unmanaged"
+        );
     }
 }

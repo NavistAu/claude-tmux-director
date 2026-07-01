@@ -27,9 +27,10 @@ pub fn run(what: RmWhat, _plain: bool) {
         die("foreign_occupants", &format!("would destroy foreign-labelled objects: {}; pass --force", list.join(", ")));
     }
 
-    for id in &plan.panes { tx::kill_pane(id).ok(); }
-    for id in &plan.windows { tx::kill_window(id).ok(); }
-    for id in &plan.sessions { tx::kill_session(id).ok(); }
+    // Propagate genuine kill failures; only already-gone is tolerated inside kill_*.
+    for id in &plan.panes { tx::kill_pane(id).unwrap_or_else(|e| die("tmux", &format!("kill pane {id}: {e}"))); }
+    for id in &plan.windows { tx::kill_window(id).unwrap_or_else(|e| die("tmux", &format!("kill window {id}: {e}"))); }
+    for id in &plan.sessions { tx::kill_session(id).unwrap_or_else(|e| die("tmux", &format!("kill session {id}: {e}"))); }
 
     print_json(&RmResponse {
         status: "removed".into(), kind: kind_word.into(), path: target.to_string(),
@@ -44,17 +45,15 @@ fn cascade_guard(topo: &Topology, target: &Path, kind_word: &str) {
         "pane" => {
             if let Some(pid) = find_pane(topo, target) {
                 let wid = &topo.panes[&pid].window_id;
-                if let Some(w) = topo.windows.get(wid) {
-                    if w.pane_ids.len() == 1 { die("last_pane", "only pane in its window — use `td rm window`"); }
-                }
+                if let Some(w) = topo.windows.get(wid)
+                    && w.pane_ids.len() == 1 { die("last_pane", "only pane in its window — use `td rm window`"); }
             }
         }
         "window" => {
             if let Some(wid) = find_window(topo, target) {
                 let sid = &topo.windows[&wid].session_id;
-                if let Some(s) = topo.sessions.get(sid) {
-                    if s.window_ids.len() == 1 { die("last_window", "only window in its session — use `td rm session`"); }
-                }
+                if let Some(s) = topo.sessions.get(sid)
+                    && s.window_ids.len() == 1 { die("last_window", "only window in its session — use `td rm session`"); }
             }
         }
         _ => {}
@@ -64,6 +63,21 @@ fn cascade_guard(topo: &Topology, target: &Path, kind_word: &str) {
 fn matches_obj(t: &Topology, p: &Path) -> Option<String> {
     match p.kind() { Kind::Session => find_session(t,p), Kind::Window => find_window(t,p), Kind::Pane => find_pane(t,p) }
 }
-fn find_session(t:&Topology,p:&Path)->Option<String>{ t.sessions.values().find(|s|s.label.as_ref()==Some(p)).map(|s|s.id.clone()) }
-fn find_window(t:&Topology,p:&Path)->Option<String>{ t.windows.values().find(|w|w.label.as_ref()==Some(p)).map(|w|w.id.clone()) }
-fn find_pane(t:&Topology,p:&Path)->Option<String>{ t.panes.values().find(|x|x.label.as_ref()==Some(p)).map(|x|x.id.clone()) }
+fn find_session(t: &Topology, p: &Path) -> Option<String> {
+    let mut it = t.sessions.values().filter(|s| s.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple sessions")); }
+    Some(first.id.clone())
+}
+fn find_window(t: &Topology, p: &Path) -> Option<String> {
+    let mut it = t.windows.values().filter(|w| w.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple windows")); }
+    Some(first.id.clone())
+}
+fn find_pane(t: &Topology, p: &Path) -> Option<String> {
+    let mut it = t.panes.values().filter(|x| x.label.as_ref() == Some(p));
+    let first = it.next()?;
+    if it.next().is_some() { die("ambiguous_path", &format!("{p} matches multiple panes")); }
+    Some(first.id.clone())
+}

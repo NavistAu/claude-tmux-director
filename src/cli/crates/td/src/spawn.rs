@@ -60,10 +60,10 @@ mod tests {
     /// Build a topology with panes in window `@1`. All panes have `window_id = "@1"` by default.
     fn topo_with(labels: &[(&str, &str)]) -> Topology { // (pane_id, label)
         let mut t = Topology::default();
-        t.sessions.insert("$1".into(), SessionNode { id:"$1".into(), live_name:"proj".into(), label:Path::parse("proj").ok(), window_ids:vec!["@1".into()] });
-        t.windows.insert("@1".into(), WindowNode { id:"@1".into(), session_id:"$1".into(), label:Path::parse("proj/win").ok(), pane_ids: labels.iter().map(|(i,_)| i.to_string()).collect() });
+        t.sessions.insert("$1".into(), SessionNode { id:"$1".into(), live_name:"proj".into(), raw_label:Some("proj".into()), label:Path::parse("proj").ok(), window_ids:vec!["@1".into()] });
+        t.windows.insert("@1".into(), WindowNode { id:"@1".into(), session_id:"$1".into(), raw_label:Some("proj/win".into()), label:Path::parse("proj/win").ok(), pane_ids: labels.iter().map(|(i,_)| i.to_string()).collect() });
         for (id, lbl) in labels {
-            t.panes.insert(id.to_string(), PaneNode { id:id.to_string(), window_id:"@1".into(), kind:"bash".into(), label:Path::parse(lbl).ok() });
+            t.panes.insert(id.to_string(), PaneNode { id:id.to_string(), window_id:"@1".into(), kind:"bash".into(), raw_label:Some(lbl.to_string()), label:Path::parse(lbl).ok() });
         }
         t
     }
