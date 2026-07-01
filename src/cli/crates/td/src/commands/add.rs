@@ -14,11 +14,13 @@ pub fn run(what: AddWhat, _plain: bool) {
         AddWhat::Session { name, cmd } => {
             let path = Path::parse(&name).unwrap_or_else(|e| err("bad_path", e));
             if path.kind() != Kind::Session { die("bad_path", "session path must be one segment"); }
-            if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
+            // Fix 1: preflight every label this command will create (session + adopted
+            // initial window + pane), not just the session path.
+            preflight_absent(&topo, &[path.to_string(), format!("{path}/main"), format!("{path}/main/main")]);
             let mut live = name.clone();
             let mut n = 2;
             while tx::session_name_exists(&live) { live = format!("{name}-{n}"); n += 1; }
-            let sid = tx::new_session(&live, &cwd).unwrap_or_else(|e| err("tmux", e));
+            let sid = tx::new_session(&live, &cwd, cmd.as_deref()).unwrap_or_else(|e| err("tmux", e));
             tx::set_session_label(&sid, &path.to_string()).ok();
             let wid = first_window(&sid).unwrap_or_else(|| err("tmux", "no window in new session"));
             // Fix 4: set live name of the initial window to "main"
@@ -26,22 +28,21 @@ pub fn run(what: AddWhat, _plain: bool) {
             tx::set_window_label(&wid, &format!("{path}/main")).ok();
             let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &format!("{path}/main/main"), path.session()).ok();
-            prime(&pid, cmd.as_deref());
             print_json(&AddResponse { status:"added".into(), kind:"session".into(), path:path.to_string(), stable_id:sid, cmd });
         }
         AddWhat::Window { path, cmd } => {
             let path = Path::parse(&path).unwrap_or_else(|e| err("bad_path", e));
             if path.kind() != Kind::Window { die("bad_path", "window path must be two segments"); }
-            if exists(&topo, &path) { die("path_exists", &format!("{path} already exists")); }
+            // Fix 1: preflight the window label AND its adopted initial pane label.
+            preflight_absent(&topo, &[path.to_string(), format!("{path}/main")]);
             let session = Path::parse(path.session()).unwrap();
             let sid = find_session(&topo, &session).unwrap_or_else(|| die("parent_missing", &format!("session {session} not found")));
             // Fix 4: pass last segment as live window name
             let window_name = path.segments().last().unwrap();
-            let wid = tx::new_window(&sid, window_name, &cwd).unwrap_or_else(|e| err("tmux", e));
+            let wid = tx::new_window(&sid, window_name, &cwd, cmd.as_deref()).unwrap_or_else(|e| err("tmux", e));
             tx::set_window_label(&wid, &path.to_string()).ok();
             let pid = tx::first_pane_of(&wid).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &format!("{path}/main"), path.session()).ok();
-            prime(&pid, cmd.as_deref());
             print_json(&AddResponse { status:"added".into(), kind:"window".into(), path:path.to_string(), stable_id:wid, cmd });
         }
         AddWhat::Pane { path, horiz, vert, from, cmd, help: _ } => {
@@ -64,18 +65,20 @@ pub fn run(what: AddWhat, _plain: bool) {
                 None => split_anchor(&topo, &wid, &window)
                     .unwrap_or_else(|| die("no_split_anchor", &format!("no labelled pane in {window}; pass --from"))),
             };
-            let pid = tx::split_pane(&anchor, horiz && !vert, &cwd).unwrap_or_else(|e| err("tmux", e));
+            let pid = tx::split_pane(&anchor, horiz && !vert, &cwd, cmd.as_deref()).unwrap_or_else(|e| err("tmux", e));
             tx::set_pane_label(&pid, &path.to_string(), path.session()).ok();
-            prime(&pid, cmd.as_deref());
             print_json(&AddResponse { status:"added".into(), kind:"pane".into(), path:path.to_string(), stable_id:pid, cmd });
         }
     }
 }
 
-fn prime(pane_id: &str, cmd: Option<&str>) {
-    if let Some(c) = cmd {
-        let _ = tx::tmux(&["send-keys", "-t", pane_id, "-l", c]);
-        let _ = tx::tmux(&["send-keys", "-t", pane_id, "Enter"]);
+/// Fail `path_exists` if any of the given labels already labels a live object.
+/// Used to preflight EVERY codeword a command will create (incl. adopted
+/// initial window/pane labels), so no `td add` can silently duplicate a mark.
+fn preflight_absent(t: &snapshot::Topology, labels: &[String]) {
+    for l in labels {
+        if let Ok(p) = Path::parse(l)
+            && exists(t, &p) { die("path_exists", &format!("{l} already exists")); }
     }
 }
 

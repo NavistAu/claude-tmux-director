@@ -36,21 +36,42 @@ pub fn tmux(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Wrap a user command so the pane survives its exit: run it, then exec a fresh
+/// interactive shell. Single-quotes in the command are escaped for the `sh -c '...'`.
+fn survival_wrap(cmd: &str) -> String {
+    format!("sh -c '{}; exec \"${{SHELL:-/bin/sh}}\"'", cmd.replace('\'', "'\\''"))
+}
+
 /// Create a detached session; returns its `$id`. `cwd` sets start dir (`-c`).
-pub fn new_session(live_name: &str, cwd: &str) -> Result<String> {
-    let out = tmux(&["new-session", "-d", "-s", live_name, "-c", cwd, "-P", "-F", "#{session_id}"])?;
+/// If `cmd` is `Some`, the initial pane runs `cmd` then execs a fresh shell.
+pub fn new_session(live_name: &str, cwd: &str, cmd: Option<&str>) -> Result<String> {
+    let mut args: Vec<String> = ["new-session", "-d", "-s", live_name, "-c", cwd, "-P", "-F", "#{session_id}"]
+        .iter().map(|s| s.to_string()).collect();
+    if let Some(c) = cmd { args.push(survival_wrap(c)); }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = tmux(&refs)?;
     Ok(out.trim().to_string())
 }
 /// Create a window in a session (`$id` or live name target); returns `@id`.
 /// `name` sets the window's live name (`-n`).
-pub fn new_window(session_target: &str, name: &str, cwd: &str) -> Result<String> {
-    let out = tmux(&["new-window", "-d", "-t", session_target, "-n", name, "-c", cwd, "-P", "-F", "#{window_id}"])?;
+/// If `cmd` is `Some`, the window's initial pane runs `cmd` then execs a fresh shell.
+pub fn new_window(session_target: &str, name: &str, cwd: &str, cmd: Option<&str>) -> Result<String> {
+    let mut args: Vec<String> = ["new-window", "-d", "-t", session_target, "-n", name, "-c", cwd, "-P", "-F", "#{window_id}"]
+        .iter().map(|s| s.to_string()).collect();
+    if let Some(c) = cmd { args.push(survival_wrap(c)); }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = tmux(&refs)?;
     Ok(out.trim().to_string())
 }
 /// Split a pane (`%id` target); returns the new pane `%id`. `horiz` → `-h`.
-pub fn split_pane(pane_target: &str, horiz: bool, cwd: &str) -> Result<String> {
+/// If `cmd` is `Some`, the new pane runs `cmd` then execs a fresh shell.
+pub fn split_pane(pane_target: &str, horiz: bool, cwd: &str, cmd: Option<&str>) -> Result<String> {
     let dir = if horiz { "-h" } else { "-v" };
-    let out = tmux(&["split-window", dir, "-d", "-t", pane_target, "-c", cwd, "-P", "-F", "#{pane_id}"])?;
+    let mut args: Vec<String> = ["split-window", dir, "-d", "-t", pane_target, "-c", cwd, "-P", "-F", "#{pane_id}"]
+        .iter().map(|s| s.to_string()).collect();
+    if let Some(c) = cmd { args.push(survival_wrap(c)); }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = tmux(&refs)?;
     Ok(out.trim().to_string())
 }
 pub fn kill_pane(id: &str) -> Result<()> { ignore_gone(tmux(&["kill-pane", "-t", id])) }
@@ -107,3 +128,25 @@ pub fn session_name_exists(name: &str) -> bool {
     tmux(&["has-session", "-t", format!("={}", name).as_str()]).is_ok()
 }
 pub fn cwd() -> String { std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| ".".into()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survival_wrap_runs_cmd_then_execs_shell() {
+        assert_eq!(
+            survival_wrap("echo hi"),
+            "sh -c 'echo hi; exec \"${SHELL:-/bin/sh}\"'"
+        );
+    }
+
+    #[test]
+    fn survival_wrap_escapes_single_quotes() {
+        // A single quote in the command must be escaped as '\'' so the outer
+        // sh -c '...' quoting stays intact.
+        let w = survival_wrap("echo 'a'");
+        assert!(w.contains(r"'\''a'\''"), "unescaped: {w}");
+        assert!(w.contains("exec \"${SHELL:-/bin/sh}\""));
+    }
+}
