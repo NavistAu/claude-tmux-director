@@ -16,8 +16,16 @@ impl Server {
 
         // Start the server with a seed session so tmux doesn't complain about
         // an empty server, and td's capture() has something to enumerate.
+        //
+        // `-f /dev/null` is CRITICAL: it starts the private server with an EMPTY
+        // config so it never sources the user's ~/.config/tmux/tmux.conf. Without
+        // this, every test server (dozens per run) re-runs the user's full
+        // oh-my-tmux startup (run-shell/_apply_configuration/set-environment -g),
+        // which thrashes their environment and looks like their session's config
+        // repeatedly reloading. The private server is pinned to its own socket, so
+        // an empty config does not affect td's behaviour under test.
         let status = Command::new("tmux")
-            .args(["-L", &socket, "new-session", "-d", "-s", "seed", "-x", "80", "-y", "24"])
+            .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d", "-s", "seed", "-x", "80", "-y", "24"])
             .status()
             .expect("failed to spawn tmux for test server");
         if !status.success() {
