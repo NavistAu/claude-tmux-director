@@ -29,9 +29,15 @@ fn add_session_window_pane_then_list() {
     let j = r.json();
 
     let sessions = j["sessions"].as_array().expect("sessions array");
-    let proj = sessions.iter().find(|s| s["path"] == "proj").expect("proj session in list");
+    let proj = sessions
+        .iter()
+        .find(|s| s["path"] == "proj")
+        .expect("proj session in list");
     let windows = proj["windows"].as_array().expect("windows array");
-    let marketing = windows.iter().find(|w| w["path"] == "proj/marketing").expect("marketing window in list");
+    let marketing = windows
+        .iter()
+        .find(|w| w["path"] == "proj/marketing")
+        .expect("marketing window in list");
     let panes = marketing["panes"].as_array().expect("panes array");
     assert!(
         panes.iter().any(|p| p["path"] == "proj/marketing/seo"),
@@ -50,7 +56,10 @@ fn add_existing_path_fails() {
     let r = s.td(&["add", "session", "dup"]);
     r.assert_failure();
     let j = r.json_err();
-    assert_eq!(j["error"], "path_exists", "expected path_exists error, got {j:?}");
+    assert_eq!(
+        j["error"], "path_exists",
+        "expected path_exists error, got {j:?}"
+    );
 }
 
 /// `td add pane <session/window>` without a pane name should auto-index: first → 1, second → 2.
@@ -66,11 +75,17 @@ fn add_pane_autoindex() {
     let r = s.td(&["add", "pane", "proj/marketing"]);
     r.assert_success();
     let j = r.json();
-    assert_eq!(j["path"], "proj/marketing/1", "first auto-indexed pane path");
+    assert_eq!(
+        j["path"], "proj/marketing/1",
+        "first auto-indexed pane path"
+    );
 
     // Auto-index pane 2
     let r = s.td(&["add", "pane", "proj/marketing"]);
     r.assert_success();
     let j = r.json();
-    assert_eq!(j["path"], "proj/marketing/2", "second auto-indexed pane path");
+    assert_eq!(
+        j["path"], "proj/marketing/2",
+        "second auto-indexed pane path"
+    );
 }

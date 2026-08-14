@@ -15,28 +15,42 @@ pub enum PathError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Kind { Session, Window, Pane }
+pub enum Kind {
+    Session,
+    Window,
+    Pane,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Path(Vec<String>);
 
 impl Path {
     pub fn parse(s: &str) -> Result<Path, PathError> {
-        if s.is_empty() { return Err(PathError::Empty); }
+        if s.is_empty() {
+            return Err(PathError::Empty);
+        }
         let segs: Vec<String> = s.split('/').map(|x| x.to_string()).collect();
         if segs.is_empty() || segs.len() > 3 {
             return Err(PathError::Arity(s.to_string(), segs.len()));
         }
         for seg in &segs {
-            if seg.is_empty() || !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            if seg.is_empty()
+                || !seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
                 return Err(PathError::BadSegment(seg.clone()));
             }
         }
         Ok(Path(segs))
     }
 
-    pub fn segments(&self) -> &[String] { &self.0 }
-    pub fn session(&self) -> &str { &self.0[0] }
+    pub fn segments(&self) -> &[String] {
+        &self.0
+    }
+    pub fn session(&self) -> &str {
+        &self.0[0]
+    }
 
     pub fn kind(&self) -> Kind {
         match self.0.len() {
@@ -72,13 +86,19 @@ mod tests {
     fn parses_valid_and_reports_kind() {
         assert_eq!(Path::parse("proj").unwrap().kind(), Kind::Session);
         assert_eq!(Path::parse("proj/marketing").unwrap().kind(), Kind::Window);
-        assert_eq!(Path::parse("proj/marketing/seo").unwrap().kind(), Kind::Pane);
+        assert_eq!(
+            Path::parse("proj/marketing/seo").unwrap().kind(),
+            Kind::Pane
+        );
     }
 
     #[test]
     fn rejects_bad_arity_and_chars() {
         assert!(matches!(Path::parse(""), Err(PathError::Empty)));
-        assert!(matches!(Path::parse("a/b/c/d"), Err(PathError::Arity(_, 4))));
+        assert!(matches!(
+            Path::parse("a/b/c/d"),
+            Err(PathError::Arity(_, 4))
+        ));
         assert!(matches!(Path::parse("a b"), Err(PathError::BadSegment(_))));
         assert!(matches!(Path::parse("a/b!"), Err(PathError::BadSegment(_))));
     }
@@ -87,7 +107,11 @@ mod tests {
     fn is_under_or_eq_is_segment_bounded() {
         let proj = Path::parse("proj").unwrap();
         assert!(Path::parse("proj").unwrap().is_under_or_eq(&proj));
-        assert!(Path::parse("proj/marketing/seo").unwrap().is_under_or_eq(&proj));
+        assert!(
+            Path::parse("proj/marketing/seo")
+                .unwrap()
+                .is_under_or_eq(&proj)
+        );
         assert!(!Path::parse("proj2").unwrap().is_under_or_eq(&proj));
         assert!(!Path::parse("project/x").unwrap().is_under_or_eq(&proj));
         let win = Path::parse("proj/marketing").unwrap();

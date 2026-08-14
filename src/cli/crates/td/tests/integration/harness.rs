@@ -25,7 +25,20 @@ impl Server {
         // repeatedly reloading. The private server is pinned to its own socket, so
         // an empty config does not affect td's behaviour under test.
         let status = Command::new("tmux")
-            .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d", "-s", "seed", "-x", "80", "-y", "24"])
+            .args([
+                "-L",
+                &socket,
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "seed",
+                "-x",
+                "80",
+                "-y",
+                "24",
+            ])
             .status()
             .expect("failed to spawn tmux for test server");
         if !status.success() {
@@ -86,14 +99,22 @@ impl TdOutput {
 
     /// Parse stdout as JSON.
     pub fn json(&self) -> serde_json::Value {
-        serde_json::from_str(&self.stdout)
-            .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout={}\nstderr={}", self.stdout, self.stderr))
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| {
+            panic!(
+                "stdout is not valid JSON: {e}\nstdout={}\nstderr={}",
+                self.stdout, self.stderr
+            )
+        })
     }
 
     /// Parse stderr as JSON (used for error responses that td writes to stderr).
     pub fn json_err(&self) -> serde_json::Value {
-        serde_json::from_str(&self.stderr)
-            .unwrap_or_else(|e| panic!("stderr is not valid JSON: {e}\nstdout={}\nstderr={}", self.stdout, self.stderr))
+        serde_json::from_str(&self.stderr).unwrap_or_else(|e| {
+            panic!(
+                "stderr is not valid JSON: {e}\nstdout={}\nstderr={}",
+                self.stdout, self.stderr
+            )
+        })
     }
 
     /// Assert exit code == 0; panic with stdout/stderr if not.

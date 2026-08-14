@@ -8,7 +8,8 @@ fn rm_session_culls_subtree() {
 
     s.td(&["add", "session", "proj"]).assert_success();
     s.td(&["add", "window", "proj/marketing"]).assert_success();
-    s.td(&["add", "pane", "proj/marketing/seo"]).assert_success();
+    s.td(&["add", "pane", "proj/marketing/seo"])
+        .assert_success();
 
     let r = s.td(&["rm", "session", "proj"]);
     r.assert_success();
@@ -39,7 +40,10 @@ fn rm_pane_last_in_window_refuses() {
     let r = s.td(&["rm", "pane", "proj/win/main"]);
     r.assert_failure();
     let j = r.json_err();
-    assert_eq!(j["error"], "last_pane", "expected last_pane error, got {j:?}");
+    assert_eq!(
+        j["error"], "last_pane",
+        "expected last_pane error, got {j:?}"
+    );
 }
 
 /// Removing a path that doesn't exist must fail with `path_not_found`.
@@ -50,5 +54,8 @@ fn rm_nonexistent_path_not_found() {
     let r = s.td(&["rm", "session", "ghost"]);
     r.assert_failure();
     let j = r.json_err();
-    assert_eq!(j["error"], "path_not_found", "expected path_not_found error, got {j:?}");
+    assert_eq!(
+        j["error"], "path_not_found",
+        "expected path_not_found error, got {j:?}"
+    );
 }

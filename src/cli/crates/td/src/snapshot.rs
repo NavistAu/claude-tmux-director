@@ -2,33 +2,33 @@
 //! All cull planning is a pure function over this — no live re-queries.
 
 use crate::path::Path;
-use crate::tmux_topo::{get_scoped_option, tmux, Result, TmuxError};
+use crate::tmux_topo::{Result, TmuxError, get_scoped_option, tmux};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneNode {
-    pub id: String,              // %N
-    pub window_id: String,       // @N (physical parent)
+    pub id: String,                // %N
+    pub window_id: String,         // @N (physical parent)
     pub raw_label: Option<String>, // @tb_name raw value if present/non-empty
-    pub label: Option<Path>,     // @tb_name parsed (Some only if raw_label parses)
-    pub kind: String,            // pane_current_command-derived (best effort)
+    pub label: Option<Path>,       // @tb_name parsed (Some only if raw_label parses)
+    pub kind: String,              // pane_current_command-derived (best effort)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowNode {
-    pub id: String,              // @N
-    pub session_id: String,      // $N (physical parent)
+    pub id: String,                // @N
+    pub session_id: String,        // $N (physical parent)
     pub raw_label: Option<String>, // @td_w raw value if present/non-empty
-    pub label: Option<Path>,     // @td_w parsed (Some only if raw_label parses)
+    pub label: Option<Path>,       // @td_w parsed (Some only if raw_label parses)
     pub pane_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionNode {
-    pub id: String,              // $N
+    pub id: String, // $N
     pub live_name: String,
     pub raw_label: Option<String>, // @td raw value if present/non-empty
-    pub label: Option<Path>,     // @td parsed (Some only if raw_label parses)
+    pub label: Option<Path>,       // @td parsed (Some only if raw_label parses)
     pub window_ids: Vec<String>,
 }
 
@@ -55,23 +55,30 @@ pub fn capture() -> Result<Topology> {
     };
     for line in sessions_raw.lines() {
         let p: Vec<&str> = line.splitn(2, '|').collect();
-        if p.len() < 2 { continue; }
+        if p.len() < 2 {
+            continue;
+        }
         let sid = p[0].to_string();
         let raw = get_scoped_option("", &sid, "@td");
         let label = raw.as_deref().and_then(|s| Path::parse(s).ok());
-        topo.sessions.insert(sid.clone(), SessionNode {
-            id: sid,
-            live_name: p[1].to_string(),
-            raw_label: raw,
-            label,
-            window_ids: vec![],
-        });
+        topo.sessions.insert(
+            sid.clone(),
+            SessionNode {
+                id: sid,
+                live_name: p[1].to_string(),
+                raw_label: raw,
+                label,
+                window_ids: vec![],
+            },
+        );
     }
 
     // Windows: read id + session_id from list-windows; label via window-scoped option.
     for line in tmux(&["list-windows", "-a", "-F", "#{window_id}|#{session_id}"])?.lines() {
         let p: Vec<&str> = line.splitn(2, '|').collect();
-        if p.len() < 2 { continue; }
+        if p.len() < 2 {
+            continue;
+        }
         let wid = p[0].to_string();
         let sid = p[1].to_string();
         let raw = get_scoped_option("-w", &wid, "@td_w");
@@ -83,14 +90,25 @@ pub fn capture() -> Result<Topology> {
             label,
             pane_ids: vec![],
         };
-        if let Some(s) = topo.sessions.get_mut(&sid) { s.window_ids.push(wid.clone()); }
+        if let Some(s) = topo.sessions.get_mut(&sid) {
+            s.window_ids.push(wid.clone());
+        }
         topo.windows.insert(wid, w);
     }
 
     // Panes: read id + window_id + kind from list-panes; label via pane-scoped option.
-    for line in tmux(&["list-panes", "-a", "-F", "#{pane_id}|#{window_id}|#{pane_current_command}"])?.lines() {
+    for line in tmux(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_id}|#{window_id}|#{pane_current_command}",
+    ])?
+    .lines()
+    {
         let p: Vec<&str> = line.splitn(3, '|').collect();
-        if p.len() < 3 { continue; }
+        if p.len() < 3 {
+            continue;
+        }
         let pid = p[0].to_string();
         let wid = p[1].to_string();
         let kind = p[2].to_string();
@@ -103,7 +121,9 @@ pub fn capture() -> Result<Topology> {
             label,
             kind,
         };
-        if let Some(w) = topo.windows.get_mut(&wid) { w.pane_ids.push(pid.clone()); }
+        if let Some(w) = topo.windows.get_mut(&wid) {
+            w.pane_ids.push(pid.clone());
+        }
         topo.panes.insert(pid, pane);
     }
 

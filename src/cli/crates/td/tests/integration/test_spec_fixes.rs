@@ -16,20 +16,34 @@ fn duplicate_label_rm_fails_ambiguous() {
     // then stamp the same @td_w on it to produce a duplicate label.
     let sess_id_out = s.tmux(&["list-sessions", "-F", "#{session_id}|#{session_name}"]);
     let sess_id_str = String::from_utf8_lossy(&sess_id_out.stdout);
-    let proj_sid = sess_id_str.lines()
+    let proj_sid = sess_id_str
+        .lines()
         .find(|l| l.contains("proj"))
         .and_then(|l| l.split('|').next())
         .expect("could not find proj session id")
         .to_string();
 
     // Create a second window in the session.
-    let new_win_out = s.tmux(&["new-window", "-d", "-t", &proj_sid, "-P", "-F", "#{window_id}"]);
-    let new_wid = String::from_utf8_lossy(&new_win_out.stdout).trim().to_string();
+    let new_win_out = s.tmux(&[
+        "new-window",
+        "-d",
+        "-t",
+        &proj_sid,
+        "-P",
+        "-F",
+        "#{window_id}",
+    ]);
+    let new_wid = String::from_utf8_lossy(&new_win_out.stdout)
+        .trim()
+        .to_string();
     assert!(!new_wid.is_empty(), "failed to create second window");
 
     // Stamp it with the same @td_w as the first window → duplicate.
     let stamp = s.tmux(&["set-option", "-w", "-t", &new_wid, "@td_w", "proj/win"]);
-    assert!(stamp.status.success(), "failed to set @td_w on second window");
+    assert!(
+        stamp.status.success(),
+        "failed to set @td_w on second window"
+    );
 
     // td rm window proj/win must now fail with ambiguous_path.
     let r = s.td(&["rm", "window", "proj/win"]);
@@ -54,7 +68,8 @@ fn inherited_option_not_mislabelled() {
     // The seed server session is "seed". Find its id.
     let sess_out = s.tmux(&["list-sessions", "-F", "#{session_id}|#{session_name}"]);
     let sess_str = String::from_utf8_lossy(&sess_out.stdout);
-    let seed_sid = sess_str.lines()
+    let seed_sid = sess_str
+        .lines()
         .find(|l| l.contains("|seed"))
         .and_then(|l| l.split('|').next())
         .expect("seed session not found")
@@ -63,7 +78,10 @@ fn inherited_option_not_mislabelled() {
     // Set @tb_name at SESSION scope (not pane scope). If we used format-based reads,
     // panes in this session would inherit this value and appear labelled "ghost".
     let set = s.tmux(&["set-option", "-t", &seed_sid, "@tb_name", "ghost"]);
-    assert!(set.status.success(), "failed to set session-scoped @tb_name");
+    assert!(
+        set.status.success(),
+        "failed to set session-scoped @tb_name"
+    );
 
     // td list should not show any pane with path "ghost" — the seed pane has no own
     // @tb_name at pane scope so it must be unmanaged (unlabelled), not labelled "ghost".
@@ -87,14 +105,20 @@ fn inherited_option_not_mislabelled() {
                 if let Some(panes) = win["panes"].as_array() {
                     for pane in panes {
                         let path = pane["path"].as_str().unwrap_or("");
-                        assert_ne!(path, "ghost", "pane inherited session-scoped @tb_name — non-inheriting read failed");
+                        assert_ne!(
+                            path, "ghost",
+                            "pane inherited session-scoped @tb_name — non-inheriting read failed"
+                        );
                     }
                 }
                 // Also check foreign_panes
                 if let Some(foreign) = win["foreign_panes"].as_array() {
                     for fp in foreign {
                         let path = fp["path"].as_str().unwrap_or("");
-                        assert_ne!(path, "ghost", "foreign pane inherited session-scoped @tb_name");
+                        assert_ne!(
+                            path, "ghost",
+                            "foreign pane inherited session-scoped @tb_name"
+                        );
                     }
                 }
             }
