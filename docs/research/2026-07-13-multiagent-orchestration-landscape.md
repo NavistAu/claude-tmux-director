@@ -165,6 +165,6 @@ None of the surveyed claims were fully refuted (2/3 or 3/3); the above are simpl
 3. [agent-deck: Terminal session manager for AI coding agents (GitHub)](https://github.com/asheshgoplani/agent-deck)
 4. [workmux: git worktrees + tmux windows for zero-friction parallel dev (GitHub)](https://github.com/raine/workmux)
 5. [Herdr 2026: Terminal Multiplexer for AI Agents](https://akmatori.com/blog/herdr-agent-multiplexer)
-6. [multi-agent-workflow-kit (GitHub)](https://github.com/laris-co/multi-agent-workflow-kit)
+6. multi-agent-workflow-kit (GitHub) — no longer available; the repo has been removed or made private. Formerly at `https://github.com/laris-co/multi-agent-workflow-kit`.
 7. [claude-tmux-orchestration (GitHub)](https://github.com/primeline-ai/claude-tmux-orchestration)
 8. [dmux - Parallel agents with tmux and worktrees](https://dmux.ai/)

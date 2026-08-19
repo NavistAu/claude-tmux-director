@@ -1,5 +1,14 @@
 # tmux-director (`td`) Implementation Plan
 
+> **Completed as of 2026-08-19.** Both parts of this plan have shipped: Part A
+> (`tb-core` ambiguous-codeword handling, `@tb_ns`, `--ns`/`--all-ns`) is in
+> `~/ws/claude/tmux-bridge`, and Part B (`td add`/`list`/`rm`, the pure cull
+> planner, the tmux mutation/anchor layer, the Docker/socket integration
+> suite, and plugin packaging) is in this repo — see `git log` and the 35
+> passing tests (`cd src/cli && cargo test`). The 65 checkboxes below were
+> never individually re-ticked against the finished code; treat this note,
+> not the unchecked boxes, as the authoritative status.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build `td`, a tmux-fleet lifecycle tool (create/list/cull sessions, windows, panes by stable label) that composes with `tb` for per-pane interaction, plus the small `tb` namespace/resolution changes it relies on.
