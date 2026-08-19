@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "description": "Fleet topology lifecycle for tmux: create/list/cull sessions, windows, panes by stable label. Composes with claude-tmux-bridge.",
   "author": {
-    "name": "navistau"
+    "name": "Joshua Hogendorn"
   },
+  "license": "AGPL-3.0-only",
+  "keywords": ["claude-code", "claude-code-plugin", "claude", "rust", "tmux", "fleet-management", "session-management"],
   "hooks": {
     "SessionStart": [
       {
