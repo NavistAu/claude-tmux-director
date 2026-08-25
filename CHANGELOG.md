@@ -11,6 +11,14 @@ are the changes most likely to silently change what a teardown takes with it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `ensure-binary.sh` now symlinks the installed `td` into `~/.local/bin` so the
+  bare `td` the skill invokes actually resolves. The installer runs with
+  `NO_MODIFY_PATH`, so the binary lands in `$CLAUDE_PLUGIN_DATA/bin` — off PATH
+  — and was reachable only by full path. Best-effort and assumes `~/.local/bin`
+  is on PATH; a failure never fails session start.
+
 ## [0.1.0] - 2026-08-19
 
 First public release.
