@@ -11,6 +11,8 @@ are the changes most likely to silently change what a teardown takes with it.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-08-26
+
 ### Fixed
 
 - `ensure-binary.sh` now symlinks the installed `td` into `~/.local/bin` so the

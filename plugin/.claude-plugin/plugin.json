@@ -1,6 +1,6 @@
 {
   "name": "claude-tmux-director",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fleet topology lifecycle for tmux: create/list/cull sessions, windows, panes by stable label. Composes with claude-tmux-bridge.",
   "author": {
     "name": "Joshua Hogendorn"
