@@ -11,6 +11,15 @@ are the changes most likely to silently change what a teardown takes with it.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-10-07
+
+### Fixed
+
+- The plugin is now named `tmux-director` (it was `claude-tmux-director`). Claude Code reserves the
+  `claude-` prefix for its own plugins and refuses it in a third party's
+  manifest. Existing installs: uninstall `claude-tmux-director@navistau`, then install
+  `tmux-director@navistau`.
+
 ## [0.1.1] - 2026-08-26
 
 ### Fixed
